@@ -458,6 +458,304 @@ jobs:
               if timeout 5 /tmp/nginx -c /etc/nginx/ci-test.conf 2>/tmp/err; then exit 1; fi
               grep -q "bind() to 0.0.0.0:80 failed (13: Permission denied)" /tmp/err'
           echo 'PASS controller version, libexpat 2.11.0, capabilities, nginx -t and port 80 as uid 101 on a read-only root'
+      - &tempo_runtime
+        name: Verify Tempo as uid 10001 on a read-only root without network (version, local storage, /ready)
+        if: matrix.oss == 'tempo'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$LOCAL_IMAGE")" = '["/tempo"]'
+          test "$(docker image inspect --format '{{json .Config.Cmd}}' "$LOCAL_IMAGE")" = null
+          test "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_IMAGE")" = 10001:10001
+          test "$(docker image inspect --format '{{.Config.WorkingDir}}' "$LOCAL_IMAGE")" = /
+          test "$(docker image inspect --format '{{json .Config.ExposedPorts}}' "$LOCAL_IMAGE")" = null
+          test "$(docker image inspect --format '{{json .Config.Volumes}}' "$LOCAL_IMAGE")" = null
+          test "$(docker image inspect --format '{{json .Config.Env}}' "$LOCAL_IMAGE")" = \
+            '["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"]'
+          # The distroless debug image of the recipe's setup stage provides busybox for the probes.
+          probe=gcr.io/distroless/static-debian13:debug@sha256:a97e59debfbb00f104068c1de7d9c6d4163abc117d437d97797ba31b14e9ce9f
+          trap 'docker rm -f ci-tempo ci-tempo-files >/dev/null 2>&1 || true' EXIT
+          ro=(--read-only --cap-drop ALL --security-opt no-new-privileges --network none)
+          version="$(docker run --rm "${ro[@]}" "$LOCAL_IMAGE" --version)"
+          echo "$version"
+          grep -qx 'tempo, version v3.1.1 (branch: HEAD, revision: 9db7df79d)' <<<"$version"
+          grep -qE '^ +go version: +go1\.27\.4$' <<<"$version"
+          grep -qE '^ +platform: +linux/amd64$' <<<"$version"
+          # Image files: users, data directory, CA bundle, zoneinfo, license and source notices.
+          rootfs="$RUNNER_TEMP/tempo-rootfs"
+          mkdir -p "$rootfs"
+          docker create --name ci-tempo-files "$LOCAL_IMAGE" >/dev/null
+          docker export ci-tempo-files > "$rootfs.tar"
+          docker rm ci-tempo-files >/dev/null
+          tar -tvf "$rootfs.tar" > "$rootfs.list"
+          grep -qE '^drwx------ 10001/10001 .* var/tempo/$' "$rootfs.list"
+          grep -qE '^-rwxr-xr-x 0/0 .* tempo$' "$rootfs.list"
+          tar -xf "$rootfs.tar" -C "$rootfs" etc/passwd etc/group etc/ssl/certs/ca-certificates.crt \
+            usr/share/zoneinfo/Europe/Berlin usr/share/licenses/tempo
+          grep -qx 'tempo:x:10001:10001:Linux User,,,:/home/tempo:/bin/false' "$rootfs/etc/passwd"
+          grep -qx 'tempo:x:10001:tempo' "$rootfs/etc/group"
+          test "$(grep -c 'BEGIN CERTIFICATE' "$rootfs/etc/ssl/certs/ca-certificates.crt")" -gt 100
+          test -s "$rootfs/usr/share/zoneinfo/Europe/Berlin"
+          licenses="$rootfs/usr/share/licenses/tempo"
+          grep -q 'GNU AFFERO GENERAL PUBLIC LICENSE' "$licenses/LICENSE"
+          grep -q 'Apache License' "$licenses/LICENSE_APACHE2"
+          grep -q 'AGPL-3.0-only' "$licenses/LICENSING.md"
+          grep -q 'commit 9db7df79d2af105a90d96484e6403e1fda0d011e' "$licenses/SOURCE"
+          grep -qxF "$(printf '\tgo.opentelemetry.io/otel/sdk v1.47.0')" "$licenses/go.mod"
+          grep -q '^github.com/go-jose/go-jose/v4 v4.1.6 ' "$licenses/go.sum"
+          rm -rf "$rootfs" "$rootfs.tar" "$rootfs.list"
+          echo 'PASS image files'
+          # A minimal single-binary configuration with local storage, written during the run.
+          config="$RUNNER_TEMP/tempo.yaml"
+          cat > "$config" <<'YAML'
+          stream_over_http_enabled: true
+          server:
+            http_listen_port: 3200
+            grpc_listen_port: 9095
+            log_level: info
+          distributor:
+            receivers:
+              otlp:
+                protocols:
+                  http:
+                    endpoint: 127.0.0.1:4318
+          storage:
+            trace:
+              backend: local
+              wal:
+                path: /var/tempo/wal
+              local:
+                path: /var/tempo/blocks
+          usage_report:
+            reporting_enabled: false
+          YAML
+          chmod 0644 "$config"
+          docker run -d --name ci-tempo "${ro[@]}" --tmpfs /var/tempo:uid=10001,gid=10001,mode=0700 \
+            -v "$config:/etc/tempo.yaml:ro" "$LOCAL_IMAGE" -target=all -config.file=/etc/tempo.yaml >/dev/null
+          ready=
+          for attempt in $(seq 1 60); do
+            if docker run --rm --network container:ci-tempo --entrypoint /busybox/wget "$probe" \
+                 -q -T 2 -O - http://127.0.0.1:3200/ready 2>/dev/null | grep -qx ready; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ -z "$ready" ]; then
+            docker logs ci-tempo
+            echo '::error::Tempo /ready did not answer ready'
+            exit 1
+          fi
+          test "$(docker inspect --format '{{.State.Running}}' ci-tempo)" = true
+          test "$(docker top ci-tempo -o pid,uid,gid | awk 'NR > 1 { print $2 " " $3 }')" = '10001 10001'
+          buildinfo="$(docker run --rm --network container:ci-tempo --entrypoint /busybox/wget "$probe" \
+            -q -T 2 -O - http://127.0.0.1:3200/api/status/buildinfo)"
+          echo "$buildinfo"
+          grep -q '"version":"v3.1.1"' <<<"$buildinfo" || { docker logs ci-tempo; exit 1; }
+          echo 'PASS config, --version and /ready as uid 10001 on a read-only root without network'
+      - &aws_sigv4_proxy_runtime
+        name: Verify AWS SigV4 Proxy help on a read-only root and a signed request with dummy credentials (no network)
+        if: matrix.oss == 'aws-sigv4-proxy'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$LOCAL_IMAGE")" = '["./aws-sigv4-proxy"]'
+          test "$(docker image inspect --format '{{.Config.WorkingDir}}' "$LOCAL_IMAGE")" = /
+          test -z "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_IMAGE")"
+          test "$(docker image inspect --format '{{json .Config.Cmd}}' "$LOCAL_IMAGE")" = null
+          test "$(docker image inspect --format '{{json .Config.ExposedPorts}}' "$LOCAL_IMAGE")" = null
+          # FROM scratch, as upstream: the binary, the CA bundle and the license files only.
+          id="$(docker create "$LOCAL_IMAGE")"
+          docker export "$id" | tar -t | grep -v -e '^\.dockerenv$' -e '^dev/' -e '^proc/' -e '^sys/' \
+            -e '^etc/hostname$' -e '^etc/hosts$' -e '^etc/mtab$' -e '^etc/resolv\.conf$' | sort > "$RUNNER_TEMP/sigv4-files"
+          docker rm "$id" >/dev/null
+          printf '%s\n' aws-sigv4-proxy etc/ etc/ssl/ etc/ssl/certs/ etc/ssl/certs/ca-certificates.crt usr/ usr/share/ \
+            usr/share/licenses/ usr/share/licenses/aws-sigv4-proxy/ usr/share/licenses/aws-sigv4-proxy/LICENSE \
+            usr/share/licenses/aws-sigv4-proxy/NOTICE usr/share/licenses/aws-sigv4-proxy/THIRD-PARTY \
+            usr/share/licenses/ca-certificates/ usr/share/licenses/ca-certificates/MPL-2.0 | sort | diff - "$RUNNER_TEMP/sigv4-files"
+          # The program has no --version flag; --help as the image user (root) and as uid 65534.
+          ro=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges)
+          for user in '' 65534:65534; do
+            docker run "${ro[@]}" ${user:+--user "$user"} "$LOCAL_IMAGE" --help > "$RUNNER_TEMP/sigv4-help" 2>&1
+            grep -q '^usage: aws-sigv4-proxy \[<flags>\]' "$RUNNER_TEMP/sigv4-help"
+            grep -q -e '--port=":8080"' "$RUNNER_TEMP/sigv4-help"
+            grep -q -e '--upstream-url-scheme' "$RUNNER_TEMP/sigv4-help"
+          done
+          if docker run "${ro[@]}" "$LOCAL_IMAGE" --no-such-flag > "$RUNNER_TEMP/sigv4-bad" 2>&1; then
+            echo '::error::An unknown flag was accepted'
+            exit 1
+          fi
+          grep -q "unknown long flag '--no-such-flag'" "$RUNNER_TEMP/sigv4-bad"
+          # These fresh random values are dummy credentials for this disposable test only.
+          key_id="CI$(openssl rand -hex 9 | tr a-f A-F)"
+          secret="$(openssl rand -hex 20)"
+          echo "::add-mask::$secret"
+          trap 'docker rm -f ci-sigv4 >/dev/null 2>&1 || true' EXIT
+          # No network: the proxy signs for execute-api and forwards to a local plain-HTTP listener
+          # (127.0.0.1:9000) in its own network namespace, so nothing leaves the container.
+          docker run -d --name ci-sigv4 --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            -e "AWS_ACCESS_KEY_ID=$key_id" -e "AWS_SECRET_ACCESS_KEY=$secret" "$LOCAL_IMAGE" \
+            --name execute-api --region us-east-1 --host 127.0.0.1:9000 --upstream-url-scheme http >/dev/null
+          for attempt in $(seq 1 30); do
+            if docker logs ci-sigv4 2>&1 | grep -q 'Listening on :8080'; then break; fi
+            sleep 1
+          done
+          docker logs ci-sigv4 2>&1 | grep -q 'Listening on :8080' || { docker logs ci-sigv4; exit 1; }
+          # A busybox client in the proxy's network namespace: first with no upstream (502 from the
+          # proxy), then with a listener that records the forwarded request.
+          docker run --rm -i --network container:ci-sigv4 --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges --user 65534:65534 -e "KEY_ID=$key_id" \
+            public.ecr.aws/docker/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf sh -s <<'SH'
+          set -eu
+          if wget -q -S -O /tmp/body http://127.0.0.1:8080/ci/probe 2>/tmp/err; then exit 1; fi
+          grep -q 'HTTP/1.1 502 Bad Gateway' /tmp/err
+          printf 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok' > /tmp/response
+          : > /tmp/request
+          # The listener answers only after the whole request header block has arrived.
+          { for attempt in $(seq 1 100); do
+              if tr -d '\r' < /tmp/request | grep -qx ''; then break; fi
+              sleep 0.2
+            done
+            cat /tmp/response; } | timeout 30 nc -l -p 9000 > /tmp/request &
+          listener=$!
+          # The listener takes one connection only, so it is not probed; until it is bound the
+          # proxy answers 502, which does not use up that connection.
+          for attempt in $(seq 1 20); do
+            if wget -q -O /tmp/answer --header 'X-Ci-Probe: 1' 'http://127.0.0.1:8080/ci/probe?a=1' 2>/dev/null; then break; fi
+            sleep 0.5
+          done
+          test "$(cat /tmp/answer)" = ok
+          wait "$listener" || true
+          tr -d '\r' < /tmp/request > /tmp/request.txt
+          head -1 /tmp/request.txt | grep -qx 'GET /ci/probe?a=1 HTTP/1.1'
+          grep -q "^Authorization: AWS4-HMAC-SHA256 Credential=$KEY_ID/[0-9]\{8\}/us-east-1/execute-api/aws4_request, SignedHeaders=[a-z0-9;-]*host[a-z0-9;-]*, Signature=[0-9a-f]\{64\}$" /tmp/request.txt
+          grep -q '^X-Amz-Date: [0-9]\{8\}T[0-9]\{6\}Z$' /tmp/request.txt
+          grep -q '^X-Ci-Probe: 1$' /tmp/request.txt
+          SH
+          test "$(docker inspect --format '{{.State.Running}}' ci-sigv4)" = true
+          test "$(docker exec ci-sigv4 ./aws-sigv4-proxy --help 2>&1 | head -1)" = 'usage: aws-sigv4-proxy [<flags>]'
+          docker logs ci-sigv4 > "$RUNNER_TEMP/sigv4-proxy.log" 2>&1
+          if grep -q -e "$secret" -e panic "$RUNNER_TEMP/sigv4-proxy.log"; then
+            echo '::error::The proxy log shows the secret key or a panic'
+            exit 1
+          fi
+          echo 'PASS help as root and uid 65534 on a read-only root, 502 without upstream, SigV4-signed request with dummy credentials'
+      - &vault_secrets_operator_runtime
+        name: Verify Vault Secrets Operator as uid 65532 on a read-only root (version, help, licenses, CRD upgrade link)
+        if: matrix.oss == 'vault-secrets-operator'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$LOCAL_IMAGE")" = '["/vault-secrets-operator"]'
+          test "$(docker image inspect --format '{{json .Config.Cmd}}' "$LOCAL_IMAGE")" = null
+          test "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_IMAGE")" = 65532:65532
+          test "$(docker image inspect --format '{{.Config.WorkingDir}}' "$LOCAL_IMAGE")" = /
+          test "$(docker image inspect --format '{{json .Config.Env}}' "$LOCAL_IMAGE")" = '["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt","BIN_NAME=vault-secrets-operator"]'
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.licenses"}}' "$LOCAL_IMAGE")" = BUSL-1.1
+          # Restricted as the upstream Helm chart runs the manager (non-root, all capabilities dropped, no new
+          # privileges), with a read-only root and no network. The manager needs a Kubernetes API to start, so
+          # only its command line is exercised.
+          ro=(--user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges --network none)
+          docker run --rm "${ro[@]}" "$LOCAL_IMAGE" --version > "$RUNNER_TEMP/vso-version.txt"
+          grep -q 'GitVersion:"1.6.2", GitCommit:"ade4f948881d5d14822f56b44e2de0d6ea8217a6"' "$RUNNER_TEMP/vso-version.txt"
+          grep -q 'GoVersion:"go1.27.4", Compiler:"gc", Platform:"linux/amd64"' "$RUNNER_TEMP/vso-version.txt"
+          docker run --rm "${ro[@]}" "$LOCAL_IMAGE" -help > "$RUNNER_TEMP/vso-help.txt" 2>&1
+          grep -q -e '-leader-elect' "$RUNNER_TEMP/vso-help.txt"
+          grep -q -e '-health-probe-bind-address' "$RUNNER_TEMP/vso-help.txt"
+          # The upgrade-crds link dispatches to the CRD upgrade, which must fail on the missing cluster
+          # configuration (no service account token, no kubeconfig) and not run the manager.
+          if docker run --rm "${ro[@]}" -e KUBECONFIG=/nonexistent --entrypoint /scripts/upgrade-crds "$LOCAL_IMAGE" \
+               > "$RUNNER_TEMP/vso-upgrade.txt" 2>&1; then
+            cat "$RUNNER_TEMP/vso-upgrade.txt"
+            echo '::error::upgrade-crds succeeded without a Kubernetes API'
+            exit 1
+          fi
+          grep -q '^failed to upgrade CRDs, err=' "$RUNNER_TEMP/vso-upgrade.txt"
+          # License files, CRD manifests and the link as in the upstream image; the binary is the rebuild.
+          cid="$(docker create "$LOCAL_IMAGE")"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          mkdir -p "$RUNNER_TEMP/vso-fs"
+          docker export "$cid" | tar -x -C "$RUNNER_TEMP/vso-fs" vault-secrets-operator scripts licenses \
+            usr/share/doc/vault-secrets-operator usr/share/licenses/vault-secrets-operator
+          fs="$RUNNER_TEMP/vso-fs"
+          for f in licenses/copyright.txt usr/share/doc/vault-secrets-operator/LICENSE.txt usr/share/licenses/vault-secrets-operator/LICENSE; do
+            echo "4e31bc6b759a28b8dead7e149a39e576997056e954c4fbc7990a960c5ecdf4ea  $fs/$f" | sha256sum -c --quiet -
+          done
+          grep -q '^Business Source License 1.1$' "$fs/usr/share/licenses/vault-secrets-operator/LICENSE"
+          test "$(readlink "$fs/scripts/upgrade-crds")" = ../vault-secrets-operator
+          test "$(ls "$fs/scripts/crds" | wc -l)" = 8
+          for f in "$fs"/scripts/crds/*.yaml; do grep -q '^kind: CustomResourceDefinition$' "$f"; done
+          echo 'PASS version 1.6.2, help, upgrade-crds dispatch and license files as uid 65532 on a read-only root'
+      - &kube_rbac_proxy_runtime
+        name: Verify kube-rbac-proxy as uid 65532 on a read-only root (version, help, start without a cluster)
+        if: matrix.oss == 'kube-rbac-proxy'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$LOCAL_IMAGE")" = '["/usr/local/bin/kube-rbac-proxy"]'
+          test "$(docker image inspect --format '{{json .Config.Cmd}}' "$LOCAL_IMAGE")" = null
+          test "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_IMAGE")" = 65532:65532
+          test "$(docker image inspect --format '{{.Config.WorkingDir}}' "$LOCAL_IMAGE")" = /home/nonroot
+          test "$(docker image inspect --format '{{json .Config.ExposedPorts}}' "$LOCAL_IMAGE")" = '{"8080/tcp":{}}'
+          trap 'docker rm -f ci-krp >/dev/null 2>&1 || true' EXIT
+          ro=(--read-only --cap-drop ALL --security-opt no-new-privileges --network none)
+          test "$(docker run --rm "${ro[@]}" "$LOCAL_IMAGE" --version)" = 'kube-rbac-proxy v0.23.1'
+          docker run --rm "${ro[@]}" "$LOCAL_IMAGE" --help > "$RUNNER_TEMP/krp-help"
+          for flag in --insecure-listen-address --secure-listen-address --upstream --proxy-endpoints-port --kubeconfig --ignore-paths --auth-header-fields-enabled; do
+            grep -q -- "$flag" "$RUNNER_TEMP/krp-help"
+          done
+          # The proxy needs Kubernetes client settings even when no request reaches the API. This
+          # kubeconfig, written during the run, points to a closed local port and holds no credentials,
+          # so token reviews fail and every authenticated path is refused.
+          mkdir -p "$RUNNER_TEMP/krp"
+          printf '%s\n' 'apiVersion: v1' 'kind: Config' \
+            'clusters: [{name: none, cluster: {server: "https://127.0.0.1:9"}}]' \
+            'users: [{name: none, user: {}}]' \
+            'contexts: [{name: none, context: {cluster: none, user: none}}]' \
+            'current-context: none' > "$RUNNER_TEMP/krp/kubeconfig"
+          chmod 0755 "$RUNNER_TEMP/krp"
+          chmod 0644 "$RUNNER_TEMP/krp/kubeconfig"
+          # No network but loopback. The upstream is a closed local port; auth header fields stay off
+          # (the default). HTTPS uses the self-signed certificate the proxy generates in memory.
+          docker run -d --name ci-krp "${ro[@]}" -v "$RUNNER_TEMP/krp:/krp:ro" "$LOCAL_IMAGE" \
+            --kubeconfig=/krp/kubeconfig --upstream=http://127.0.0.1:9/ --ignore-paths=/open \
+            --insecure-listen-address=0.0.0.0:8080 --secure-listen-address=0.0.0.0:8443 \
+            --proxy-endpoints-port=8444 >/dev/null
+          # The image has no shell or client: curl runs in a second container that shares the proxy's
+          # network and process namespaces.
+          client=(docker run --rm -i --read-only --cap-drop ALL --security-opt no-new-privileges
+                  --network container:ci-krp --pid container:ci-krp --user 65534:65534
+                  public.ecr.aws/docker/library/buildpack-deps:trixie-curl@sha256:7b0be211f92be19e2698686857d77f3e2aaab4e61c5a7ad1b2c38d99032e4be0)
+          "${client[@]}" bash -s <<'CLIENT' || { docker logs ci-krp; exit 1; }
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if curl -ksS --max-time 2 https://127.0.0.1:8444/healthz 2>/dev/null | grep -qx ok; then break; fi
+            sleep 1
+          done
+          curl -ksS --max-time 5 https://127.0.0.1:8444/healthz | grep -qx ok
+          code() { curl -ksS --max-time 60 -o /dev/null -w '%{http_code}' "$@"; }
+          # Requests without a token, or with a token the API cannot review, are refused on both listeners.
+          test "$(code http://127.0.0.1:8080/metrics)" = 401
+          test "$(code https://127.0.0.1:8443/metrics)" = 401
+          test "$(code -H "Authorization: Bearer $(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" http://127.0.0.1:8080/metrics)" = 401
+          # An ignored path skips authentication and goes to the upstream, which is absent here.
+          test "$(code http://127.0.0.1:8080/open)" = 502
+          # The proxy runs as uid 65532.
+          test "$(stat -c %u:%g /proc/1)" = 65532:65532
+          test "$(tr '\0' ' ' < /proc/1/cmdline | cut -d' ' -f1)" = /usr/local/bin/kube-rbac-proxy
+          echo PASS listeners
+          CLIENT
+          test "$(docker exec ci-krp /usr/local/bin/kube-rbac-proxy --version)" = 'kube-rbac-proxy v0.23.1'
+          test "$(docker inspect --format '{{.State.Running}}' ci-krp)" = true
+          docker logs ci-krp > "$RUNNER_TEMP/krp-log" 2>&1
+          grep -q 'Listening insecurely on 0.0.0.0:8080' "$RUNNER_TEMP/krp-log"
+          grep -q 'Listening securely on 0.0.0.0:8443' "$RUNNER_TEMP/krp-log"
+          grep -q 'Unable to authenticate the request due to an error: Post "https://127.0.0.1:9/apis/authentication.k8s.io/v1/tokenreviews"' "$RUNNER_TEMP/krp-log"
+          echo 'PASS version, help and HTTP/HTTPS proxy start as uid 65532 on a read-only root without a cluster'
       - &scanner
         name: Install checksum-pinned Trivy 0.76.1
         shell: bash
@@ -699,6 +997,10 @@ jobs:
       - *vllm_runtime
       - *postgres_runtime
       - *nginx_ingress_runtime
+      - *tempo_runtime
+      - *aws_sigv4_proxy_runtime
+      - *vault_secrets_operator_runtime
+      - *kube_rbac_proxy_runtime
       - *scanner
       - *scan
       - *identity

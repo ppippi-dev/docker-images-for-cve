@@ -10,12 +10,17 @@ recipe's checks, scans it with Trivy and publishes it to
 ## Rules
 
 - Inputs are public upstream artifacts only, each pinned: images by digest,
-  downloads by SHA-256, OS packages and Python wheels by exact version.
+  downloads by SHA-256, OS packages and Python wheels by exact version,
+  source by tag and a commit the build verifies, Go modules by exact version.
 - Open source is changed at Dockerfile level only. Allowed: swap the base
   image, upgrade vulnerable OS packages, replace or remove a vulnerable helper
   binary, reinstall unmodified upstream packages on a clean base, rebuild
-  unmodified upstream source with a fixed toolchain. Not allowed: patching
-  upstream code files.
+  upstream source at a pinned tag and commit with a fixed toolchain, and in
+  that rebuild raise the versions of vulnerable dependencies to exact versions
+  (for Go: `go get`, `go mod tidy` and, where upstream vendors, `go mod
+  vendor`). The recipe header lists every raised dependency, and the build
+  fails if anything else changes. Not allowed: editing upstream program
+  source files.
 - Nothing of any private project or organization in files, commit messages or
   branch names: no host, registry, account, cluster, namespace, environment,
   team, internal system or process names, no configuration values of a
@@ -48,6 +53,18 @@ recipe's checks, scans it with Trivy and publishes it to
 | `vllm` | vLLM 0.34.0 | Unmodified PyPI wheels, hash-locked, on Amazon Linux 2023 minimal; setuptools raised above vLLM's cap and tilelang above its exact pin; `VLLM_USE_AOT_COMPILE=0` by default. |
 | `postgres` | `postgres:16.16-alpine3.24` | Upgrades three Alpine packages and replaces gosu with Alpine's su-exec; PostgreSQL files unchanged. |
 | `nginx-ingress` | `public.ecr.aws/nginx/nginx-ingress:5.8.1-alpine` | Upgrades Alpine libexpat and libxml2; controller, nginx and modules unchanged. |
+| `tempo` | Grafana Tempo 3.1.1 (`docker.io/grafana/tempo:3.1.1`) | Rebuilds `/tempo` from the v3.1.1 tag with Go 1.27.4 and raised go-jose, golang.org/x/net and x/crypto and OpenTelemetry Go module versions (and what they require); distroless static-debian13 base in place of static-debian12; program source unchanged. |
+| `aws-sigv4-proxy` | AWS SigV4 Proxy 1.13.1 (`public.ecr.aws/aws-observability/aws-sigv4-proxy:1.13.1`) | Rebuilt from the v1.13.1 tag with Go 1.26.11 and golang.org/x/sys raised to 0.44.0, on scratch as upstream with the Alpine CA bundle; license files added. |
+| `vault-secrets-operator` | `public.ecr.aws/hashicorp/vault-secrets-operator:1.6.2` (BUSL-1.1) | Rebuilds the manager from tag v1.6.2 with Go 1.27.4 and raised go-jose, golang.org/x/crypto, golang.org/x/net and OpenTelemetry modules on a newer distroless static Debian 13 base; CRD scripts and runtime config unchanged; the license is also added under `/usr/share/licenses`. |
+| `kube-rbac-proxy` | `quay.io/brancz/kube-rbac-proxy:v0.23.1` | Rebuilds the binary from the v0.23.1 tag with Go 1.27.4 and raised golang.org/x and OpenTelemetry module versions (and what they require), on a newer distroless static Debian 13 nonroot base; entrypoint, user and ports unchanged. |
+
+A rebuilt binary is not the upstream release binary: it comes from the same
+tag with the dependency versions the recipe header lists. `vault-secrets-operator`
+is source-available under the Business Source License 1.1, not open source;
+its use, including the limit on production use, is governed by that license
+(see the recipe header and `/usr/share/licenses` in the image). `tempo` is
+AGPL-3.0: whoever redistributes the image, or runs it for users over a
+network, takes on that license's source obligations (see the recipe header).
 
 A recipe whose fresh scan fails is not republished and nothing is deleted; its
 published version stays as it was until the recipe is updated (see Upkeep).
