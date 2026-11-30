@@ -289,7 +289,9 @@ RUN <<'SH'
 set -eu
 /busybox/addgroup -g 10001 -S tempo
 /busybox/adduser -u 10001 -S tempo -G tempo
-/busybox/mkdir -p /var/tempo
+/busybox/mkdir -p /stage/var/tempo
+/busybox/chown 10001:10001 /stage/var/tempo
+/busybox/chmod 0700 /stage/var/tempo
 cat > /tmp/passwd <<'EOF'
 root:x:0:0:root:/root:/sbin/nologin
 nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin
@@ -313,7 +315,8 @@ COPY --from=build /out/tempo /tempo
 COPY --from=build /out/licenses/ /usr/share/licenses/tempo/
 COPY --from=setup /etc/passwd /etc/passwd
 COPY --from=setup /etc/group /etc/group
-COPY --from=setup --chown=10001:10001 --chmod=0700 /var/tempo /var/tempo
+# The directory is copied as an entry of its parent so that every builder keeps its owner and mode.
+COPY --from=setup /stage/var/ /var/
 LABEL org.opencontainers.image.source="https://github.com/ppippi-dev/docker-images-for-cve" \
       org.opencontainers.image.version="3.1.1-oss-r1" \
       org.opencontainers.image.base.name="gcr.io/distroless/static-debian13" \
