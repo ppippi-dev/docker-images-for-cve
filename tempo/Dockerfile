@@ -270,6 +270,8 @@ whoever redistributes this image stays responsible for that source remaining
 available.
 Modified November 2026 (recipe version 3.1.1-oss-r1; the image label
 org.opencontainers.image.revision names the recipe commit).
+The Go modules compiled into /tempo keep their own licenses; their versions
+are in go.mod and go.sum here and their sources are on proxy.golang.org.
 
 Build recipe: https://github.com/ppippi-dev/docker-images-for-cve (tempo/Dockerfile).
 License: AGPL-3.0-only (LICENSE); pkg/tempopb is Apache-2.0 (LICENSE_APACHE2),

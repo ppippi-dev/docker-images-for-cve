@@ -9,7 +9,7 @@
 #   (e.g. glibc, gcc, Python). Corresponding sources of the pinned release
 #   (one package per call):
 #     docker run --rm -w /tmp <base image below> \
-#       dnf download --source --releasever=2023.12.20261120 <name>-<version>
+#       dnf download --source --releasever=2023.12.20261127 <name>-<version>
 # - PyTorch (License-Expression: Apache-2.0 AND Apache-2.0 WITH LLVM-exception
 #   AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT), Triton (MIT) and other
 #   wheels under their own licenses, including MPL-2.0 and LGPL (e.g. certifi,
@@ -46,7 +46,7 @@
 # - Preserve upstream license notices; an image contains multiple licenses.
 # - Main publishes each image.version once as v<image.version>; a published
 #   version tag is never re-pointed. Raise the rN suffix of image.version
-#   (0.34.0-oss-r5 -> -r6) to publish a rebuild of the same vLLM version.
+#   (0.34.0-oss-r6 -> -r7) to publish a rebuild of the same vLLM version.
 #
 # CHANGES AGAINST THE UPSTREAM IMAGE (docker.io/vllm/vllm-openai, Ubuntu 24.04)
 # - Base: AL2023 minimal with python3.12, python3.12-devel and gcc only; no CUDA
@@ -55,7 +55,9 @@
 #   driver libraries (libcuda, libnvidia-ml). CUDA 13 wheels need driver >= 580.
 # - gcc and Python.h stay: Triton compiles its CUDA launcher
 #   (triton/backends/nvidia/driver.c) with $CC, gcc or clang at first kernel use
-#   (triton/runtime/build.py) and loads it from its cache under $HOME.
+#   (triton/runtime/build.py) and loads it from its cache under $HOME. gcc
+#   brings glibc-devel, which requires the kernel headers (kernel6.18-headers);
+#   the base release decides their version.
 # - Python set = the PyPI resolution of vllm==0.34.0 except two packages whose
 #   fixed releases vLLM does not allow. Both are overrides in the lock stage, so
 #   regenerating the lock reproduces them:
@@ -145,16 +147,16 @@
 #   paths.
 #
 # Build (linux/amd64 only; no local build context is sent; ~30 GB free disk):
-#   docker build --platform linux/amd64 -t vllm-cve:0.34.0-oss-r5 - < vllm/Dockerfile
+#   docker build --platform linux/amd64 -t vllm-cve:0.34.0-oss-r6 - < vllm/Dockerfile
 # Supplementary public scan (run outside this repository):
 #   trivy image --scanners vuln --ignorefile '' --ignore-unfixed=false \
 #     --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1 \
-#     vllm-cve:0.34.0-oss-r5
+#     vllm-cve:0.34.0-oss-r6
 # Scan the exact image with your own scanner and policy before use.
 #
 # Baseline: public vllm/vllm-openai:v0.34.0-x86_64, Trivy 0.76.2, DB 2026-11-24:
 #   2,394 findings (2,387 OS, 7 Python); 727 with a fixed version, 1,667 without.
-# This recipe (-r5), Trivy 0.76.2, DB 2026-11-27: 0 findings (140 RPMs, 211
+# This recipe (-r6), Trivy 0.76.2, DB 2026-11-29: 0 findings (140 RPMs, 211
 #   Python packages); 9.6 GB uncompressed.
 #
 # Pins: images by digest; RPMs by version (AL2023 repositories are locked to the
@@ -203,10 +205,10 @@ FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa
 
 # The dated tag only documents the digest; AL2023 repositories are locked to
 # this image's release, so the pinned RPMs below resolve identically.
-FROM public.ecr.aws/amazonlinux/amazonlinux:2023.12.20261120.0-minimal@sha256:75a2d4226d9b98c914d7eed878a03bef4f365ad548be5d28d464ccba504cec79 AS os
+FROM public.ecr.aws/amazonlinux/amazonlinux:2023.12.20261127.0-minimal@sha256:def78a1e7b7c3dc3e6a840ec5b70c94dddcb97099117ae1ba34dc7a39b8ba61d AS os
 RUN <<'SH'
 set -eu
-dnf -y --releasever=2023.12.20261120 --setopt=install_weak_deps=0 --nodocs install \
+dnf -y --releasever=2023.12.20261127 --setopt=install_weak_deps=0 --nodocs install \
     python3.12-3.12.16-2.amzn2023.0.1 \
     python3.12-devel-3.12.16-2.amzn2023.0.1 \
     gcc-11.5.0-5.amzn2023.0.5
@@ -579,9 +581,9 @@ test -z "$(find /opt/vllm /usr/lib64/python3.12 -name __pycache__ -print -quit)"
 SH
 
 LABEL org.opencontainers.image.source="https://github.com/ppippi-dev/docker-images-for-cve" \
-      org.opencontainers.image.version="0.34.0-oss-r5" \
-      org.opencontainers.image.base.name="public.ecr.aws/amazonlinux/amazonlinux:2023.12.20261120.0-minimal" \
-      org.opencontainers.image.base.digest="sha256:75a2d4226d9b98c914d7eed878a03bef4f365ad548be5d28d464ccba504cec79" \
+      org.opencontainers.image.version="0.34.0-oss-r6" \
+      org.opencontainers.image.base.name="public.ecr.aws/amazonlinux/amazonlinux:2023.12.20261127.0-minimal" \
+      org.opencontainers.image.base.digest="sha256:def78a1e7b7c3dc3e6a840ec5b70c94dddcb97099117ae1ba34dc7a39b8ba61d" \
       org.opencontainers.image.description="vLLM 0.34.0 OpenAI-compatible server rebuilt on Amazon Linux 2023 minimal from hash-locked PyPI wheels for linux/amd64; requires a fresh vulnerability scan before use"
 ENV PATH="/opt/vllm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     VIRTUAL_ENV="/opt/vllm" \

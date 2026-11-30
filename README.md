@@ -57,6 +57,7 @@ recipe's checks, scans it with Trivy and publishes it to
 | `aws-sigv4-proxy` | AWS SigV4 Proxy 1.13.1 (`public.ecr.aws/aws-observability/aws-sigv4-proxy:1.13.1`) | Rebuilt from the v1.13.1 tag with Go 1.26.11 and golang.org/x/sys raised to 0.44.0, on scratch as upstream with the Alpine CA bundle; license files added. |
 | `vault-secrets-operator` | `public.ecr.aws/hashicorp/vault-secrets-operator:1.6.2` (BUSL-1.1) | Rebuilds the manager from tag v1.6.2 with Go 1.27.4 and raised go-jose, golang.org/x/crypto, golang.org/x/net and OpenTelemetry modules on a newer distroless static Debian 13 base; CRD scripts and runtime config unchanged; the license is also added under `/usr/share/licenses`. |
 | `kube-rbac-proxy` | `quay.io/brancz/kube-rbac-proxy:v0.23.1` | Rebuilds the binary from the v0.23.1 tag with Go 1.27.4 and raised golang.org/x and OpenTelemetry module versions (and what they require), on a newer distroless static Debian 13 nonroot base; entrypoint, user and ports unchanged. |
+| `k8s-device-plugin` | `nvcr.io/nvidia/k8s-device-plugin:v0.20.2` | Rebuilds the four binaries from the v0.20.2 tag (byte for byte the upstream ones) on Amazon Linux 2023 minimal with util-linux-core; busybox and the NVIDIA distroless base are not used. |
 
 A rebuilt binary is not the upstream release binary: it comes from the same
 tag with the dependency versions the recipe header lists. `vault-secrets-operator`

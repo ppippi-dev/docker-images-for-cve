@@ -465,6 +465,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          trap 'echo "::error::Tempo check failed at line $LINENO: $BASH_COMMAND"' ERR
           test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$LOCAL_IMAGE")" = '["/tempo"]'
           test "$(docker image inspect --format '{{json .Config.Cmd}}' "$LOCAL_IMAGE")" = null
           test "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_IMAGE")" = 10001:10001
@@ -488,7 +489,7 @@ jobs:
           docker create --name ci-tempo-files "$LOCAL_IMAGE" >/dev/null
           docker export ci-tempo-files > "$rootfs.tar"
           docker rm ci-tempo-files >/dev/null
-          tar -tvf "$rootfs.tar" > "$rootfs.list"
+          tar --numeric-owner -tvf "$rootfs.tar" > "$rootfs.list"
           grep -qE '^drwx------ 10001/10001 .* var/tempo/$' "$rootfs.list"
           grep -qE '^-rwxr-xr-x 0/0 .* tempo$' "$rootfs.list"
           tar -xf "$rootfs.tar" -C "$rootfs" etc/passwd etc/group etc/ssl/certs/ca-certificates.crt \
@@ -561,6 +562,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          trap 'echo "::error::AWS SigV4 Proxy check failed at line $LINENO: $BASH_COMMAND"' ERR
           test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$LOCAL_IMAGE")" = '["./aws-sigv4-proxy"]'
           test "$(docker image inspect --format '{{.Config.WorkingDir}}' "$LOCAL_IMAGE")" = /
           test -z "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_IMAGE")"
@@ -649,6 +651,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          trap 'echo "::error::Vault Secrets Operator check failed at line $LINENO: $BASH_COMMAND"' ERR
           test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$LOCAL_IMAGE")" = '["/vault-secrets-operator"]'
           test "$(docker image inspect --format '{{json .Config.Cmd}}' "$LOCAL_IMAGE")" = null
           test "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_IMAGE")" = 65532:65532
@@ -696,6 +699,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          trap 'echo "::error::kube-rbac-proxy check failed at line $LINENO: $BASH_COMMAND"' ERR
           test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$LOCAL_IMAGE")" = '["/usr/local/bin/kube-rbac-proxy"]'
           test "$(docker image inspect --format '{{json .Config.Cmd}}' "$LOCAL_IMAGE")" = null
           test "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_IMAGE")" = 65532:65532
@@ -756,6 +760,85 @@ jobs:
           grep -q 'Listening securely on 0.0.0.0:8443' "$RUNNER_TEMP/krp-log"
           grep -q 'Unable to authenticate the request due to an error: Post "https://127.0.0.1:9/apis/authentication.k8s.io/v1/tokenreviews"' "$RUNNER_TEMP/krp-log"
           echo 'PASS version, help and HTTP/HTTPS proxy start as uid 65532 on a read-only root without a cluster'
+      - &k8s_device_plugin_runtime
+        name: Verify NVIDIA device plugin binaries, libraries, NVML-not-found start, GFD labels and MPS shm mount (no GPU)
+        if: matrix.oss == 'k8s-device-plugin'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::k8s-device-plugin check failed at line $LINENO: $BASH_COMMAND"' ERR
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$LOCAL_IMAGE")" = '["nvidia-device-plugin"]'
+          test "$(docker image inspect --format '{{json .Config.Cmd}}' "$LOCAL_IMAGE")" = null
+          test "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_IMAGE")" = 0:0
+          test "$(docker image inspect --format '{{.Config.WorkingDir}}' "$LOCAL_IMAGE")" = /app
+          env_json="$(docker image inspect --format '{{json .Config.Env}}' "$LOCAL_IMAGE")"
+          for e in NVIDIA_DISABLE_REQUIRE=true NVIDIA_VISIBLE_DEVICES=all NVIDIA_DRIVER_CAPABILITIES=compute,utility \
+                   SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt; do
+            grep -qF "\"$e\"" <<<"$env_json"
+          done
+          trap 'docker rm -f ci-kdp >/dev/null 2>&1 || true' EXIT
+          # No GPU and no NVIDIA container toolkit on hosted runners: as the image user (0:0), offline,
+          # read-only root, no capabilities.
+          ro=(--network none --read-only --cap-drop ALL --security-opt no-new-privileges)
+          commit=17ab9a55d400ecc8d5a6c781a35f2744907fdd60
+          for b in nvidia-device-plugin gpu-feature-discovery mps-control-daemon; do
+            out="$(docker run --rm "${ro[@]}" --entrypoint "$b" "$LOCAL_IMAGE" --version 2>&1)"
+            grep -q 'version 17ab9a55$' <<<"$out" && grep -qx "commit: $commit" <<<"$out" || { echo "$out"; exit 1; }
+          done
+          docker run --rm "${ro[@]}" --entrypoint config-manager "$LOCAL_IMAGE" --help 2>&1 | grep -q -e '--process-to-signal'
+          docker run --rm "${ro[@]}" --tmpfs /tmp --entrypoint sh "$LOCAL_IMAGE" -c '
+            set -eu
+            test "$(id -u):$(id -g)" = 0:0
+            test "$(pwd)" = /app && test "$(stat -c %u:%g:%a /app)" = 1000:1000:755
+            for b in config-manager gpu-feature-discovery mps-control-daemon nvidia-device-plugin; do
+              ldd /usr/bin/$b > /tmp/ldd 2>&1 || true
+              if grep -q "not found" /tmp/ldd; then cat /tmp/ldd; exit 1; fi
+              grep -q "libc.so.6 => /lib64/libc.so.6" /tmp/ldd
+            done
+            # Commands the upstream image provided through busybox and the plugin or wrappers call.
+            for c in sh sleep cat tail mount umount; do command -v "$c" >/dev/null; done
+            test -s /licenses/LICENSE
+            test "$(sha256sum < /licenses/LICENSE)" = "$(sha256sum < /usr/share/licenses/k8s-device-plugin/LICENSE)"
+            grep -q "^# Third-Party Notices" /usr/share/licenses/k8s-device-plugin/THIRD_PARTY_NOTICES.md
+            test ! -e /usr/lib64/libnvidia-ml.so.1 && test ! -e /usr/bin/nvidia-smi
+            echo PASS image contents and shared libraries'
+          # Without NVML the plugin must fail in its documented way (the NVML library is not found), not
+          # with a missing shared library or an exec error.
+          log="$RUNNER_TEMP/kdp-nvml.log"
+          rc=0
+          timeout 60 docker run --rm "${ro[@]}" --tmpfs /var/lib/kubelet/device-plugins "$LOCAL_IMAGE" > "$log" 2>&1 || rc=$?
+          if [ "$rc" != 1 ] || ! grep -q 'nvml init failed: ERROR_LIBRARY_NOT_FOUND' "$log" ||
+             grep -q -e 'error while loading shared libraries' -e 'exec format error' -e 'executable file not found' "$log"; then
+            cat "$log"
+            echo "::error::nvidia-device-plugin did not fail with ERROR_LIBRARY_NOT_FOUND (exit $rc)"
+            exit 1
+          fi
+          grep -q 'Starting NVIDIA Device Plugin' "$log"
+          # With --fail-on-init-error=false it keeps running without devices.
+          docker run -d --name ci-kdp "${ro[@]}" --tmpfs /var/lib/kubelet/device-plugins "$LOCAL_IMAGE" \
+            --fail-on-init-error=false >/dev/null
+          for attempt in $(seq 1 30); do
+            if docker logs ci-kdp 2>&1 | grep -q 'No devices found. Waiting indefinitely.'; then break; fi
+            sleep 1
+          done
+          docker logs ci-kdp 2>&1 | grep -q 'No devices found. Waiting indefinitely.' || { docker logs ci-kdp; exit 1; }
+          test "$(docker inspect --format '{{.State.Running}}' ci-kdp)" = true
+          docker rm -f ci-kdp >/dev/null
+          # GPU feature discovery writes its labels file without a GPU or the Kubernetes API.
+          docker run --rm "${ro[@]}" --tmpfs /tmp --entrypoint sh "$LOCAL_IMAGE" -c '
+            gpu-feature-discovery --oneshot --no-timestamp --fail-on-init-error=false \
+              --use-node-feature-api=false --output-file /tmp/labels > /tmp/log 2>&1 || { cat /tmp/log; exit 1; }
+            grep -qx "nvidia.com/vgpu.present=false" /tmp/labels || { cat /tmp/log /tmp/labels; exit 1; }'
+          # The MPS init container (privileged in the upstream Helm chart) mounts a tmpfs with util-linux
+          # mount; the second run unmounts the existing mount first.
+          docker run --rm --network none --privileged --tmpfs /mps --entrypoint sh "$LOCAL_IMAGE" -c '
+            set -eu
+            mps-control-daemon mount-shm
+            mps-control-daemon mount-shm
+            test "$(grep -c " /mps/shm tmpfs " /proc/mounts)" = 1
+            grep " /mps/shm tmpfs " /proc/mounts | grep -q "rw,nosuid,nodev,noexec,relatime"'
+          echo 'PASS versions, shared libraries, NVML-not-found start, GFD labels and MPS shm mount (no GPU)'
       - &scanner
         name: Install checksum-pinned Trivy 0.76.1
         shell: bash
@@ -1001,6 +1084,7 @@ jobs:
       - *aws_sigv4_proxy_runtime
       - *vault_secrets_operator_runtime
       - *kube_rbac_proxy_runtime
+      - *k8s_device_plugin_runtime
       - *scanner
       - *scan
       - *identity
