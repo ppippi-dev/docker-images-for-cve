@@ -32,7 +32,7 @@
 #   No runtime/compiler exceptions: every component must satisfy CVSS v3 = 0.
 #   Any v3 score > 0, unknown/malformed assessment, or scanner error blocks.
 # - Preserve upstream license notices; an image contains multiple licenses.
-# - image.version is <upstream>-<variant>-rN (16.16-alpine3.24-r2). Main
+# - image.version is <upstream>-<variant>-rN (16.16-alpine3.24-r3). Main
 #   publishes each image.version once as v<image.version>; a published version
 #   tag is never re-pointed. Raise rN (-r1 -> -r2) to publish a rebuild of the
 #   same upstream image; start again at -r1 for a new upstream tag.
@@ -45,9 +45,12 @@
 # newest 16.x upstream tag when it lists a fix.
 #
 # CHANGES AGAINST THE UPSTREAM IMAGE, and nothing else
-# - libcrypto3 3.5.9-r0 -> 3.5.9-r1, libssl3 3.5.9-r0 -> 3.5.9-r1,
-#   libxml2 2.13.9-r2 -> 2.13.9-r5 (Alpine v3.24 main, signed index), with
-#   "apk upgrade" so that /etc/apk/world gets no version pins.
+# - libcrypto3 3.5.9-r0 -> 3.5.10-r0, libssl3 3.5.9-r0 -> 3.5.10-r0,
+#   libxml2 2.13.9-r2 -> 2.13.9-r5, and busybox, busybox-binsh and ssl_client
+#   1.37.0-r31 -> 1.37.0-r32 (Alpine v3.24 main, signed index), with
+#   "apk upgrade --no-scripts" so that /etc/apk/world gets no version pins and
+#   the busybox post-upgrade script does not add the klogd account that the
+#   upstream image lacks (its applet links are unchanged).
 # - gosu is removed. Alpine's su-exec 0.3-r0 is added, and /usr/local/bin/gosu
 #   and /usr/local/bin/su-exec point to it, so the unchanged entrypoint can
 #   still drop from root to postgres (exec gosu postgres "$BASH_SOURCE" "$@").
@@ -59,27 +62,29 @@
 # - Layers are flattened, so the removed gosu and old libraries are physically
 #   absent from every layer, not only hidden by a whiteout.
 # The build fails unless exactly these packages change, gosu is a link to
-# su-exec, every other file under /usr/local is unchanged and
-# pg_config --configure equals upstream.
+# su-exec, every other file under /usr/local is unchanged, the accounts and the
+# busybox applet links are unchanged and pg_config --configure equals upstream.
 #
 # Build (linux/amd64 only; no local build context is sent):
-#   docker build --platform linux/amd64 -t postgres-cve:16.16-alpine3.24-r2 - < postgres/Dockerfile
+#   docker build --platform linux/amd64 -t postgres-cve:16.16-alpine3.24-r3 - < postgres/Dockerfile
 # Supplementary public scan (run outside this repository):
 #   trivy image --scanners vuln --ignorefile '' --ignore-unfixed=false \
 #     --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1 \
-#     postgres-cve:16.16-alpine3.24-r2
+#     postgres-cve:16.16-alpine3.24-r3
 # CI also starts the server as uid 70 with a read-only root and as root, restarts
 # it on the same volume and connects from a second container with a password.
 #
 # Baseline: upstream 16.16-alpine3.24, platform manifest
 #   sha256:9d9e487c1bd6413c52ccb3c02f46c8e37fa1e1d1a32a84519eb4e68d0ad1da30
-#   (Trivy 0.76.2, DB 2026-11-27): 84 findings, all with a fixed version.
+#   (Trivy 0.76.2, DB 2026-12-02): 101 findings, all with a fixed version.
 #   - 61 in /usr/local/bin/gosu 1.20: it is built with Go 1.24.6 and
 #     golang.org/x/sys v0.1.0 on purpose (upstream does not rebuild gosu for
 #     stdlib CVEs). The 16.16 bookworm/trixie/alpine3.23 variants carry the same
 #     gosu, and Debian variants add hundreds of OS findings.
-#   - 23 in Alpine 3.24 packages: libcrypto3/libssl3 3.5.9-r0 (10, fixed in
-#     3.5.9-r1) and libxml2 2.13.9-r2 (13, fixed in 2.13.9-r3, -r4 and -r5).
+#   - 40 in Alpine 3.24 packages: libcrypto3/libssl3 3.5.9-r0 (24, fixed in
+#     3.5.9-r1, 3.5.9-r2 and 3.5.10-r0), libxml2 2.13.9-r2 (13, fixed in
+#     2.13.9-r3, -r4 and -r5) and busybox/busybox-binsh/ssl_client 1.37.0-r31
+#     (3, fixed in 1.37.0-r32).
 #
 # UPKEEP (a new upstream 16.x tag, a new Alpine package release, or a new finding)
 # The Alpine index keeps only the newest release of a package, so the
@@ -89,9 +94,9 @@
 # 1. Upstream: find the newest 16.x-alpine3.y tag in the Tags lines of
 #    https://github.com/docker-library/official-images/blob/master/library/postgres
 #    and its index digest with docker buildx imagetools inspect
-#    docker.io/library/postgres:<tag>. Scan it as is (command above, on the
-#    upstream tag). If it scans 0, the recipe is not needed: retire it (see
-#    README, Upkeep).
+#    public.ecr.aws/docker/library/postgres:<tag> (the official-image mirror).
+#    Scan it as is (command above, on the upstream tag). If it scans 0, the
+#    recipe is not needed: retire it (see README, Upkeep).
 # 2. Otherwise set FROM to that tag and index digest, update the PG_VERSION test,
 #    the ENV block (docker image inspect --format '{{json .Config.Env}}' <upstream>,
 #    without GOSU_VERSION) and the base.name/base.digest/description labels.
@@ -107,7 +112,7 @@
 #    rN), rebuild from an empty context, scan, and open a pull request: CI runs
 #    the same build, checks and scan without publishing.
 
-FROM docker.io/library/postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d AS patched
+FROM public.ecr.aws/docker/library/postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d AS patched
 ARG TARGETARCH
 ADD --checksum=sha256:3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd \
     https://raw.githubusercontent.com/postgres/postgres/c0534eb02de050ac1035ad7b3ad7c3f02980f153/COPYRIGHT /tmp/postgresql-COPYRIGHT
@@ -119,10 +124,16 @@ apk info -v | sort > /tmp/apk-before
 ( cd /usr/local && find . -type f ! -path ./bin/gosu -exec sha256sum {} + | sort ) > /tmp/local-before
 pg_config --configure > /tmp/configure-before
 cp /etc/apk/world /tmp/apk-world-before
+links() { find /bin /sbin /usr/bin /usr/sbin -maxdepth 1 -type l -exec stat -c %N {} + | sort; }
+links > /tmp/links-before
+sha256sum /etc/passwd /etc/group /etc/shadow > /tmp/accounts-before
 
 # "upgrade" keeps /etc/apk/world free of version pins; the exact versions are
 # enforced by the package-list check below, which fails when the index moves.
-apk upgrade --no-cache libcrypto3 libssl3 libxml2
+# --no-scripts: the busybox post-upgrade script would add a klogd account that
+# the upstream image does not have; the applet links it re-creates are
+# unchanged (checked below).
+apk upgrade --no-cache --no-scripts busybox busybox-binsh ssl_client libcrypto3 libssl3 libxml2
 apk add --no-cache su-exec
 rm -f /usr/local/bin/gosu /usr/local/bin/su-exec
 ln -s /sbin/su-exec /usr/local/bin/gosu
@@ -133,16 +144,25 @@ apk info -v | sort > /tmp/apk-after
 { comm -23 /tmp/apk-before /tmp/apk-after | sed 's/^/- /'
   comm -13 /tmp/apk-before /tmp/apk-after | sed 's/^/+ /'; } > /tmp/apk-diff
 cat > /tmp/apk-expected <<'EOF'
+- busybox-1.37.0-r31
+- busybox-binsh-1.37.0-r31
 - libcrypto3-3.5.9-r0
 - libssl3-3.5.9-r0
 - libxml2-2.13.9-r2
-+ libcrypto3-3.5.9-r1
-+ libssl3-3.5.9-r1
+- ssl_client-1.37.0-r31
++ busybox-1.37.0-r32
++ busybox-binsh-1.37.0-r32
++ libcrypto3-3.5.10-r0
++ libssl3-3.5.10-r0
 + libxml2-2.13.9-r5
++ ssl_client-1.37.0-r32
 + su-exec-0.3-r0
 EOF
 diff /tmp/apk-expected /tmp/apk-diff
 { cat /tmp/apk-world-before; echo su-exec; } | sort | diff - /etc/apk/world
+# Accounts and busybox applet links equal upstream.
+sha256sum -c -s /tmp/accounts-before
+links | diff /tmp/links-before -
 # gosu is only a link to su-exec.
 test "$(readlink /usr/local/bin/gosu)" = /sbin/su-exec
 test "$(readlink /usr/local/bin/su-exec)" = /sbin/su-exec
@@ -158,7 +178,7 @@ cp /tmp/postgresql-COPYRIGHT /usr/share/licenses/postgresql/COPYRIGHT
 chmod 0755 /usr/share/licenses /usr/share/licenses/postgresql
 chmod 0644 /usr/share/licenses/postgresql/COPYRIGHT
 # "apk info" also stores the index in /var/cache/apk; the upstream image has none.
-rm -rf /tmp/apk-* /tmp/local-* /tmp/configure-before /tmp/postgresql-COPYRIGHT /var/cache/apk/*
+rm -rf /tmp/apk-* /tmp/local-* /tmp/links-before /tmp/accounts-before /tmp/configure-before /tmp/postgresql-COPYRIGHT /var/cache/apk/*
 test -z "$(ls -A /var/cache/apk)"
 SH
 
@@ -172,8 +192,8 @@ ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     DOCKER_PG_LLVM_DEPS="llvm21-dev 		clang21" \
     PGDATA="/var/lib/postgresql/data"
 LABEL org.opencontainers.image.source="https://github.com/ppippi-dev/docker-images-for-cve" \
-      org.opencontainers.image.version="16.16-alpine3.24-r2" \
-      org.opencontainers.image.base.name="docker.io/library/postgres:16.16-alpine3.24" \
+      org.opencontainers.image.version="16.16-alpine3.24-r3" \
+      org.opencontainers.image.base.name="public.ecr.aws/docker/library/postgres:16.16-alpine3.24" \
       org.opencontainers.image.base.digest="sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d" \
       org.opencontainers.image.description="Official PostgreSQL 16.16 Alpine image with patched Alpine packages and su-exec in place of gosu; requires a fresh vulnerability scan before use"
 VOLUME /var/lib/postgresql/data

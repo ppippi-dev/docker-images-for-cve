@@ -51,8 +51,8 @@ recipe's checks, scans it with Trivy and publishes it to
 | Name | Upstream | What the recipe changes |
 |---|---|---|
 | `vllm` | vLLM 0.34.0 | Unmodified PyPI wheels, hash-locked, on Amazon Linux 2023 minimal; setuptools raised above vLLM's cap and tilelang above its exact pin; `VLLM_USE_AOT_COMPILE=0` by default. |
-| `postgres` | `postgres:16.16-alpine3.24` | Upgrades three Alpine packages and replaces gosu with Alpine's su-exec; PostgreSQL files unchanged. |
-| `nginx-ingress` | `public.ecr.aws/nginx/nginx-ingress:5.8.1-alpine` | Upgrades Alpine libexpat and libxml2; controller, nginx and modules unchanged. |
+| `postgres` | `postgres:16.16-alpine3.24` | Upgrades Alpine OpenSSL, libxml2 and busybox and replaces gosu with Alpine's su-exec; PostgreSQL files unchanged. |
+| `nginx-ingress` | `public.ecr.aws/nginx/nginx-ingress:5.8.1-alpine` | Upgrades Alpine busybox and OpenSSL; controller, nginx and modules unchanged. |
 | `tempo` | Grafana Tempo 3.1.1 (`docker.io/grafana/tempo:3.1.1`) | Rebuilds `/tempo` from the v3.1.1 tag with Go 1.27.4 and raised go-jose, golang.org/x/net and x/crypto and OpenTelemetry Go module versions (and what they require); distroless static-debian13 base in place of static-debian12; program source unchanged. |
 | `aws-sigv4-proxy` | AWS SigV4 Proxy 1.13.1 (`public.ecr.aws/aws-observability/aws-sigv4-proxy:1.13.1`) | Rebuilt from the v1.13.1 tag with Go 1.26.11 and golang.org/x/sys raised to 0.44.0, on scratch as upstream with the Alpine CA bundle; license files added. |
 | `vault-secrets-operator` | `public.ecr.aws/hashicorp/vault-secrets-operator:1.6.2` (BUSL-1.1) | Rebuilds the manager from tag v1.6.2 with Go 1.27.4 and raised go-jose, golang.org/x/crypto, golang.org/x/net and OpenTelemetry modules on a newer distroless static Debian 13 base; CRD scripts and runtime config unchanged; the license is also added under `/usr/share/licenses`. |

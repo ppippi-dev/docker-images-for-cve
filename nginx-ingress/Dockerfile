@@ -23,8 +23,8 @@
 #   BSD-3-Clause (golang.org/x), Apache-2.0 (k8s.io), MIT and, in nginx-agent,
 #   MPL-2.0 (hashicorp/go-version, hashicorp/golang-lru). As in the upstream
 #   image, their license texts are not in the image.
-# - Alpine packages keep their own licenses (including GPL/LGPL, e.g. busybox;
-#   libexpat and libxml2 are MIT; Alpine package sources:
+# - Alpine packages keep their own licenses (including GPL/LGPL, e.g. busybox,
+#   which is GPL-2.0-only; OpenSSL is Apache-2.0; Alpine package sources:
 #   https://gitlab.alpinelinux.org/alpine/aports).
 # A successful CVE scan or functional test does not establish license clearance.
 #
@@ -46,7 +46,7 @@
 #   No runtime/compiler exceptions: every component must satisfy CVSS v3 = 0.
 #   Any v3 score > 0, unknown/malformed assessment, or scanner error blocks.
 # - Preserve upstream license notices; an image contains multiple licenses.
-# - image.version is <upstream>-<variant>-rN (5.8.1-alpine-r1). Main
+# - image.version is <upstream>-<variant>-rN (5.8.1-alpine-r2). Main
 #   publishes each image.version once as v<image.version>; a published version
 #   tag is never re-pointed. Raise rN (-r1 -> -r2) to publish a rebuild of the
 #   same upstream image; start again at -r1 for a new upstream tag.
@@ -72,16 +72,17 @@
 # the newest upstream tag when they list a fix.
 #
 # CHANGES AGAINST THE UPSTREAM IMAGE, and nothing else
-# - libexpat 2.10.0-r0 -> 2.11.0-r0 and libxml2 2.13.9-r3 -> 2.13.9-r5 (Alpine
-#   v3.24 main, signed index), with "apk upgrade" so that /etc/apk/world gets no
-#   version pins. Only /usr/lib/libfontconfig.so.1 links libexpat (image-filter
-#   -> libgd -> fontconfig). libxml2 is linked by the xslt and njs modules
-#   (ngx_http_xslt_filter, ngx_http_js, ngx_stream_js and their -debug
-#   builds), njs, libxslt, libexslt and xsltproc.
+# - busybox, busybox-binsh and ssl_client 1.37.0-r31 -> 1.37.0-r32, and
+#   libcrypto3, libssl3 and openssl 3.5.9-r1 -> 3.5.10-r0 (Alpine v3.24 main,
+#   signed index), with "apk upgrade --no-scripts" so that /etc/apk/world gets
+#   no version pins and the busybox post-upgrade script does not add the klogd
+#   account that the upstream image lacks (its applet links are unchanged).
+#   libssl3 and libcrypto3 are linked by nginx, nginx-debug, the otel
+#   modules, njs, curl, ssl_client, openssl and apk.
 # - /usr/share/licenses/nginx-ingress/LICENSE is added (see LICENSE NOTES).
-# - Layers are flattened, so the old libexpat and libxml2 are physically absent
-#   from every layer, not only hidden by a whiteout. File capabilities and
-#   ownership are kept.
+# - Layers are flattened, so the old busybox and OpenSSL files are physically
+#   absent from every layer, not only hidden by a whiteout. File capabilities
+#   and ownership are kept.
 # - Config (ENV, ENTRYPOINT, USER, WORKDIR, EXPOSE, STOPSIGNAL) equals upstream;
 #   the upstream labels are replaced by the labels below. That drops the
 #   upstream licenses label (Apache-2.0), which names the controller's license
@@ -92,11 +93,11 @@
 # for files, bytes.
 #
 # Build (linux/amd64 only; no local build context is sent):
-#   docker build --platform linux/amd64 -t nginx-ingress-cve:5.8.1-alpine-r1 - < nginx-ingress/Dockerfile
+#   docker build --platform linux/amd64 -t nginx-ingress-cve:5.8.1-alpine-r2 - < nginx-ingress/Dockerfile
 # Supplementary public scan (run outside this repository):
 #   trivy image --scanners vuln --ignorefile '' --ignore-unfixed=false \
 #     --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1 \
-#     nginx-ingress-cve:5.8.1-alpine-r1
+#     nginx-ingress-cve:5.8.1-alpine-r2
 # CI also checks the controller version, runs nginx -t with every dynamic module
 # and the njs scripts, and serves port 80 as uid 101 on a read-only root through
 # the file capability of nginx.
@@ -104,11 +105,12 @@
 # VirtualServer resources, rendering configuration from the templates, reloads),
 # leader election, nginx-agent, TLS, OpenTelemetry export, and linux/arm64.
 #
-# Baseline: upstream 5.8.1-alpine, platform manifest
-#   sha256:26a6ed01de687f4a2a8b9991632d40d72dde114dc54bc00a185e2ee7ec1e2380
-#   (Trivy 0.76.2, DB 2026-11-27): 15 findings, all in Alpine packages with a
-#   fixed version: 3 in libexpat 2.10.0-r0 (fixed in 2.11.0-r0) and 12 in libxml2
-#   2.13.9-r3 (fixed in 2.13.9-r4 and 2.13.9-r5). The 5.8.1-ubi variant has 1
+# Baseline: upstream 5.8.1-alpine (5.8.1-20261129-alpine), platform manifest
+#   sha256:78dd77b2e9f84910dc291b725e669805f6d0aac54fd01c2e3c5059fa859b6682
+#   (Trivy 0.76.2, DB 2026-12-02): 24 findings, all in Alpine packages with a
+#   fixed version: 3 in busybox, busybox-binsh and ssl_client 1.37.0-r31 (fixed
+#   in 1.37.0-r32) and 21 in libcrypto3, libssl3 and openssl 3.5.9-r1 (fixed in
+#   3.5.9-r2 and 3.5.10-r0). The 5.8.1-ubi variant has 1
 #   finding, GO-2026-5932 in the Go module golang.org/x/crypto v0.58.0 of
 #   nginx-agent; this Alpine image (upstream and rebuilt) carries the same
 #   module, but the scan does not report it (see SCAN SCOPE). The Debian variant
@@ -116,8 +118,8 @@
 #
 # UPKEEP (a new upstream tag, a new Alpine package release, or a new finding)
 # The Alpine index keeps only the newest release of a package, so the
-# package-list check fails as soon as Alpine publishes a newer libexpat or
-# libxml2. A pull request that changes the workflow builds every recipe, so it
+# package-list check fails as soon as Alpine publishes a newer busybox or
+# OpenSSL. A pull request that changes the workflow builds every recipe, so it
 # fails on this recipe too until the recipe is updated; then:
 # 1. Upstream: find the newest kubernetes-ingress release and the index digest
 #    of its -alpine tag with docker buildx imagetools inspect
@@ -139,7 +141,7 @@
 #    rN), rebuild from an empty context, scan, and open a pull request: CI runs
 #    the same build, checks and scan without publishing.
 
-FROM public.ecr.aws/nginx/nginx-ingress:5.8.1-alpine@sha256:3396b325971fd36202dfb2e0dca73950d23d27f570ab5ed232d3540799ad6ff7 AS patched
+FROM public.ecr.aws/nginx/nginx-ingress:5.8.1-alpine@sha256:daaf959d8ffbdc2bfe109c452d109392bf7e083e6b57507850a2a8557eda39af AS patched
 ARG TARGETARCH
 USER 0
 ADD --checksum=sha256:444e7731cbe71bc2f52bbbffb809f41ca562524e4e2945da78cf3b41305b3de0 \
@@ -161,7 +163,9 @@ entries() {
 snapshot() {
   { entries | xargs -0 stat -c '%n|%F|%f|%u:%g|%N'
     entries -type f | xargs -0 sha256sum | sed 's/^\([0-9a-f]*\)  \(.*\)$/\2|sha256:\1/'
-  } | grep -v -e '^/usr/lib/libexpat\.so' -e '^/usr/lib/libxml2\.so' -e '^/var/log/apk\.log|' | sort
+  } | grep -v -e '^/bin/busybox|' -e '^/usr/bin/ssl_client|' -e '^/usr/bin/openssl|' \
+      -e '^/usr/lib/libcrypto\.so\.3|' -e '^/usr/lib/libssl\.so\.3|' -e '^/usr/lib/engines-3/' \
+      -e '^/usr/lib/ossl-modules/legacy\.so|' -e '^/var/log/apk\.log|' | sort
 }
 snapshot > /tmp/files-before
 grep -qx '/nginx-ingress|regular file|81fd|101:0|/nginx-ingress' /tmp/files-before
@@ -169,17 +173,28 @@ grep -q '^/nginx\.tmpl|sha256:' /tmp/files-before
 
 # "upgrade" keeps /etc/apk/world free of version pins; the exact versions are
 # enforced by the package-list check below, which fails when the index moves.
-apk upgrade --no-cache libexpat libxml2
+# --no-scripts: the busybox post-upgrade script would add a klogd account that
+# the upstream image does not have; the applet links it re-creates are
+# unchanged (checked by the snapshot below).
+apk upgrade --no-cache --no-scripts busybox busybox-binsh ssl_client libcrypto3 libssl3 openssl
 
 # Only the intended packages changed.
 apk info -v | sort > /tmp/apk-after
 { comm -23 /tmp/apk-before /tmp/apk-after | sed 's/^/- /'
   comm -13 /tmp/apk-before /tmp/apk-after | sed 's/^/+ /'; } > /tmp/apk-diff
 cat > /tmp/apk-expected <<'EOF'
-- libexpat-2.10.0-r0
-- libxml2-2.13.9-r3
-+ libexpat-2.11.0-r0
-+ libxml2-2.13.9-r5
+- busybox-1.37.0-r31
+- busybox-binsh-1.37.0-r31
+- libcrypto3-3.5.9-r1
+- libssl3-3.5.9-r1
+- openssl-3.5.9-r1
+- ssl_client-1.37.0-r31
++ busybox-1.37.0-r32
++ busybox-binsh-1.37.0-r32
++ libcrypto3-3.5.10-r0
++ libssl3-3.5.10-r0
++ openssl-3.5.10-r0
++ ssl_client-1.37.0-r32
 EOF
 diff /tmp/apk-expected /tmp/apk-diff
 diff /tmp/apk-world-before /etc/apk/world
@@ -200,10 +215,10 @@ COPY --from=patched / /
 ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     BUILD_OS="alpine"
 LABEL org.opencontainers.image.source="https://github.com/ppippi-dev/docker-images-for-cve" \
-      org.opencontainers.image.version="5.8.1-alpine-r1" \
+      org.opencontainers.image.version="5.8.1-alpine-r2" \
       org.opencontainers.image.base.name="public.ecr.aws/nginx/nginx-ingress:5.8.1-alpine" \
-      org.opencontainers.image.base.digest="sha256:3396b325971fd36202dfb2e0dca73950d23d27f570ab5ed232d3540799ad6ff7" \
-      org.opencontainers.image.description="F5 NGINX Ingress Controller 5.8.1 Alpine image with patched Alpine libexpat and libxml2; requires a fresh vulnerability scan before use"
+      org.opencontainers.image.base.digest="sha256:daaf959d8ffbdc2bfe109c452d109392bf7e083e6b57507850a2a8557eda39af" \
+      org.opencontainers.image.description="F5 NGINX Ingress Controller 5.8.1 Alpine image with patched Alpine busybox and OpenSSL; requires a fresh vulnerability scan before use"
 WORKDIR /
 EXPOSE 80 443
 STOPSIGNAL SIGTERM
