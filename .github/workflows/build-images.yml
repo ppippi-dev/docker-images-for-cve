@@ -839,6 +839,122 @@ jobs:
             test "$(grep -c " /mps/shm tmpfs " /proc/mounts)" = 1
             grep " /mps/shm tmpfs " /proc/mounts | grep -q "rw,nosuid,nodev,noexec,relatime"'
           echo 'PASS versions, shared libraries, NVML-not-found start, GFD labels and MPS shm mount (no GPU)'
+      - &mariadb_runtime
+        name: Verify MariaDB as uid 999 on a read-only root (init scripts, healthcheck.sh, TCP logins, restart) and as root
+        if: matrix.oss == 'mariadb'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::MariaDB check failed at line $LINENO: $BASH_COMMAND"' ERR
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$LOCAL_IMAGE")" = '["docker-entrypoint.sh"]'
+          test "$(docker image inspect --format '{{json .Config.Cmd}}' "$LOCAL_IMAGE")" = '["mariadbd"]'
+          test "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_IMAGE")" = mysql
+          test "$(docker image inspect --format '{{json .Config.ExposedPorts}}' "$LOCAL_IMAGE")" = '{"3306/tcp":{}}'
+          test "$(docker image inspect --format '{{json .Config.Volumes}}' "$LOCAL_IMAGE")" = '{"/var/lib/mysql":{}}'
+          test "$(docker image inspect --format '{{json .Config.Env}}' "$LOCAL_IMAGE")" = \
+            '["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","container=oci","OPENSSL_CONF=/etc/pki/tls/openssl-fips.cnf","MARIADB_VERSION=12.3.4"]'
+          # These fresh random values are for this isolated disposable test only.
+          root_password="$(openssl rand -hex 24)"
+          app_password="$(openssl rand -hex 24)"
+          wrong_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$root_password"
+          echo "::add-mask::$app_password"
+          trap 'docker rm -f -v ci-mdb ci-mdbroot >/dev/null 2>&1 || true; docker volume rm ci-mdb ci-mdbroot >/dev/null 2>&1 || true; docker network rm ci-mdb-net >/dev/null 2>&1 || true' EXIT
+          # Init scripts written during the run, run in name order: a utf8mb4 table with non-ASCII
+          # rows (two-, three- and four-byte characters) and a read-only grant to the created user.
+          init="$RUNNER_TEMP/mdb-init"
+          mkdir -p "$init"
+          cat > "$init/01-schema.sql" <<'SQL'
+          CREATE DATABASE ci CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+          CREATE TABLE ci.t (id INT PRIMARY KEY, name VARCHAR(32) NOT NULL) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+          INSERT INTO ci.t VALUES (1, 'Grüße'), (2, 'Ελληνικά'), (3, 'naïve €'), (4, '😀');
+          INSERT INTO ci.t SELECT seq, CONCAT('élément ', seq) FROM ci.seq_5_to_300;
+          SQL
+          cat > "$init/02-grant.sql" <<'SQL'
+          GRANT SELECT ON ci.* TO 'app'@'%';
+          SQL
+          chmod 0755 "$init"
+          chmod 0644 "$init"/*.sql
+          expected_hex="$(printf '%s' 'Grüße,Ελληνικά,naïve €,😀' | od -An -tx1 | tr -d ' \n' | tr a-f A-F)"
+          # No external network, host ports or real credentials.
+          docker network create --internal ci-mdb-net >/dev/null
+          docker volume create ci-mdb >/dev/null
+          docker volume create ci-mdbroot >/dev/null
+          # As uid 999 with a read-only root, no capabilities and writable mounts only for the data
+          # directory, the socket directory and /tmp. The image sets no locale: without a UTF-8
+          # LANG the client would load the non-ASCII init rows double-encoded.
+          run999() {
+            docker run -d --name ci-mdb --network ci-mdb-net --user 999:999 --read-only --cap-drop ALL \
+              --security-opt no-new-privileges --tmpfs /run/mariadb:uid=999,gid=999,mode=0755 --tmpfs /tmp:mode=1777 \
+              -v ci-mdb:/var/lib/mysql -v "$init:/docker-entrypoint-initdb.d:ro" -e LANG=C.UTF-8 \
+              -e "MARIADB_ROOT_PASSWORD=$root_password" -e MARIADB_USER=app -e "MARIADB_PASSWORD=$app_password" \
+              "$LOCAL_IMAGE" --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >/dev/null
+          }
+          # The temporary server of the first start skips networking, so healthcheck.sh --connect
+          # passes only once the real server listens.
+          wait_ready() {
+            for attempt in $(seq 1 60); do
+              if docker exec "$1" healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then return 0; fi
+              sleep 2
+            done
+            docker logs "$1"
+            return 1
+          }
+          # A second container on the network, over TCP without TLS, with a password.
+          client() {
+            local host=$1 user=$2 password=$3
+            shift 3
+            docker run --rm --network ci-mdb-net --read-only --cap-drop ALL --security-opt no-new-privileges \
+              -e "MYSQL_PWD=$password" -e LANG=C.UTF-8 --entrypoint mariadb "$LOCAL_IMAGE" \
+              -h "$host" -P 3306 --protocol tcp --skip-ssl -u "$user" --batch --skip-column-names "$@"
+          }
+          run999
+          wait_ready ci-mdb
+          test "$(docker exec ci-mdb stat -c %u:%g /proc/1)" = 999:999
+          test "$(docker exec ci-mdb cat /proc/1/comm)" = mariadbd
+          docker exec ci-mdb test -S /run/mariadb/mariadb.sock
+          test "$(client ci-mdb app "$app_password" -e 'SELECT CURRENT_USER()')" = app@%
+          if client ci-mdb app "$wrong_password" -e 'SELECT 1' >/dev/null 2>&1; then
+            echo '::error::A wrong password was accepted'
+            exit 1
+          fi
+          test "$(client ci-mdb app "$app_password" -e "SHOW SESSION STATUS LIKE 'Ssl_cipher'")" = "$(printf 'Ssl_cipher\t')"
+          test "$(client ci-mdb app "$app_password" -e 'SELECT @@character_set_server, @@collation_server')" = "$(printf 'utf8mb4\tutf8mb4_unicode_ci')"
+          test "$(client ci-mdb app "$app_password" -e 'SELECT COUNT(*) FROM ci.t')" = 300
+          test "$(client ci-mdb app "$app_password" -e "SELECT HEX(GROUP_CONCAT(name ORDER BY id SEPARATOR ',')) FROM ci.t WHERE id <= 4")" = "$expected_hex"
+          test "$(client ci-mdb app "$app_password" -e 'SELECT name FROM ci.t WHERE id = 300')" = 'élément 300'
+          if client ci-mdb app "$app_password" -e "INSERT INTO ci.t VALUES (301, 'x')" >/dev/null 2>&1; then
+            echo '::error::The created user can write although it was granted SELECT only'
+            exit 1
+          fi
+          # Password authentication with mysql_native_password, which common client libraries support.
+          test "$(client ci-mdb root "$root_password" -e "SELECT JSON_VALUE(Priv, '\$.plugin') FROM mysql.global_priv WHERE User = 'app' AND Host = '%'")" = mysql_native_password
+          # The mariadb client inside the server container (with its LANG), over the socket.
+          test "$(docker exec -e "MYSQL_PWD=$root_password" ci-mdb mariadb -uroot --batch --skip-column-names -e 'SELECT name FROM ci.t WHERE id = 2')" = 'Ελληνικά'
+          # A restart on the same volume runs no initialization again.
+          docker stop ci-mdb >/dev/null
+          test "$(docker inspect --format '{{.State.ExitCode}}' ci-mdb)" = 0
+          docker rm ci-mdb >/dev/null
+          run999
+          wait_ready ci-mdb
+          test "$(client ci-mdb app "$app_password" -e 'SELECT COUNT(*) FROM ci.t')" = 300
+          docker logs ci-mdb > "$RUNNER_TEMP/mdb-restart.log" 2>&1
+          if grep -q -e 'Initializing database files' -e 'docker-entrypoint-initdb.d' "$RUNNER_TEMP/mdb-restart.log"; then
+            cat "$RUNNER_TEMP/mdb-restart.log"
+            echo '::error::The restart initialized the data directory again'
+            exit 1
+          fi
+          # As root the unchanged entrypoint drops to mysql through gosu (the nsenter stand-in).
+          docker run -d --name ci-mdbroot --network ci-mdb-net --user 0 -e "MARIADB_ROOT_PASSWORD=$root_password" \
+            -v ci-mdbroot:/var/lib/mysql "$LOCAL_IMAGE" >/dev/null
+          wait_ready ci-mdbroot
+          test "$(docker exec ci-mdbroot stat -c %U:%G /proc/1)" = mysql:mysql
+          test "$(docker exec ci-mdbroot stat -c %U /var/lib/mysql/ibdata1)" = mysql
+          docker logs ci-mdbroot > "$RUNNER_TEMP/mdb-root.log" 2>&1
+          grep -q "Switching to dedicated user 'mysql'" "$RUNNER_TEMP/mdb-root.log"
+          test "$(client ci-mdbroot root "$root_password" -e 'SELECT CURRENT_USER()')" = root@%
+          echo 'PASS uid 999 read-only and root starts, init scripts with non-ASCII rows, healthcheck.sh, TCP password logins, restart on the same volume'
       - &scanner
         name: Install checksum-pinned Trivy 0.76.1
         shell: bash
@@ -1085,6 +1201,7 @@ jobs:
       - *vault_secrets_operator_runtime
       - *kube_rbac_proxy_runtime
       - *k8s_device_plugin_runtime
+      - *mariadb_runtime
       - *scanner
       - *scan
       - *identity
