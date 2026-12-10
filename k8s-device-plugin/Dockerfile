@@ -5,10 +5,11 @@
 # linux/amd64 on Amazon Linux 2023 minimal. config-manager,
 # gpu-feature-discovery, mps-control-daemon and nvidia-device-plugin are built
 # from the public tag v0.20.2 (commit 17ab9a55d400ecc8d5a6c781a35f2744907fdd60)
-# with the upstream Makefile, flags and Go toolchain; no source file and no
-# dependency version is changed. The build checks that each binary is byte for
-# byte the one in the upstream release image (SHA-256 below). Nothing is taken
-# from the upstream image or from nvcr.io.
+# with the upstream Makefile and flags, Go 1.27.5 in place of upstream's
+# 1.27.4 and the Go modules listed under CHANGES raised; no source file is
+# changed. The binaries are rebuilds that differ from the upstream release
+# binaries; the build checks the toolchain and the raised modules in their Go
+# build information. Nothing is taken from the upstream image or from nvcr.io.
 # - The plugin is Apache-2.0. Its LICENSE and THIRD_PARTY_NOTICES.md of the tag
 #   (the license text of every Go module linked into the four binaries: mostly
 #   Apache-2.0, BSD-2/3-Clause, MIT and ISC) are in
@@ -26,7 +27,7 @@
 #   requires that the corresponding source is offered to recipients; the
 #   source RPMs of the pinned release (one package per call):
 #     docker run --rm -w /tmp <base image below> \
-#       dnf download --source --releasever=2023.12.20261127 <name>-<version>
+#       dnf download --source --releasever=2023.12.20261209 <name>-<version>
 # - The upstream image nvcr.io/nvidia/k8s-device-plugin:v0.20.2 is published on
 #   NGC under the NVIDIA AI Product Agreement, and its base
 #   nvcr.io/nvidia/distroless/go:v4.2.1 under the NVIDIA Software License
@@ -34,7 +35,7 @@
 #   open-source licenses (Debian packages, NVIDIA shell utilities under
 #   Apache-2.0, busybox under GPL-2.0). This image is built from neither
 #   image and includes no file of that base; its four binaries are built here
-#   from the Apache-2.0 source and only equal the upstream files byte for byte.
+#   from the Apache-2.0 source.
 # - Not in the image: the NVIDIA driver components (libnvidia-ml.so.1,
 #   nvidia-smi, nvidia-cuda-mps-control) are injected from the host by the
 #   NVIDIA container toolkit at run time, under the license of the driver.
@@ -59,7 +60,7 @@
 #   No runtime/compiler exceptions: every component must satisfy CVSS v3 = 0.
 #   Any v3 score > 0, unknown/malformed assessment, or scanner error blocks.
 # - Preserve upstream license notices; an image contains multiple licenses.
-# - image.version is <upstream>-<variant>-rN (0.20.2-oss-r1). Main publishes
+# - image.version is <upstream>-<variant>-rN (0.20.2-oss-r2). Main publishes
 #   each image.version once as v<image.version>; a published version tag is
 #   never re-pointed. Raise rN (-r1 -> -r2) to publish a rebuild of the same
 #   upstream version; start again at -r1 for a new upstream tag.
@@ -82,15 +83,18 @@
 # CHANGES AGAINST THE UPSTREAM IMAGE, and nothing else
 # - Base: nvcr.io/nvidia/distroless/go:v4.2.1 (Debian 13 libc6, OpenSSL 3.5.7
 #   with its FIPS provider and configuration, zlib, zstd, NVIDIA shell
-#   utilities) -> Amazon Linux 2023 minimal 2023.12.20261127.0 plus
+#   utilities) -> Amazon Linux 2023 minimal 2023.12.20261209.0 plus
 #   util-linux-core 2.37.4-1.amzn2023.0.7 and its dependency systemd-libs
-#   252.23-15.amzn2023. The four binaries need only libc.so.6 (GLIBC_2.34 at
+#   252.23-16.amzn2023. The four binaries need only libc.so.6 (GLIBC_2.34 at
 #   most); they do not use OpenSSL.
-# - The four binaries are rebuilt from the tag and equal the upstream ones byte
-#   for byte (go1.27.4, CGO_ENABLED=1, the Makefile's ldflags with
-#   version=17ab9a55 and the full commit, as the upstream release build sets
-#   them; --version prints "17ab9a55" and the commit, as upstream). No Go module
-#   is raised.
+# - The four binaries are rebuilt from the tag with go1.27.5 (upstream:
+#   go1.27.4), CGO_ENABLED=1 and the Makefile's ldflags with version=17ab9a55
+#   and the full commit, as the upstream release build sets them; --version
+#   prints "17ab9a55" and the commit, as upstream. Go modules raised (go get,
+#   go mod tidy, go mod vendor): golang.org/x/net v0.62.0 -> v0.64.0 and what it
+#   requires, golang.org/x/sys v0.49.0 -> v0.50.0, golang.org/x/term v0.47.0 ->
+#   v0.48.0 and golang.org/x/text v0.43.0 -> v0.44.0. Only go.mod, go.sum and
+#   vendor/ differ from the tag.
 # - Removed: busybox 1.37.0 (/busybox, /bin/sh -> /busybox/sh) and
 #   /usr/bin/shelless_ulimit and /usr/bin/sleep of the NVIDIA shell utilities
 #   (Go 1.27.3). /bin/sh is bash; sleep, cat, tail, rm, ln and the other
@@ -111,23 +115,26 @@
 #   the NVIDIA container toolkit reads them. ENTRYPOINT ["nvidia-device-plugin"]
 #   without CMD, USER 0:0 and WORKDIR /app equal upstream; there is no EXPOSE
 #   or VOLUME.
-# The build fails unless the tag resolves to the commit, the binaries match the
-# upstream SHA-256 values and exactly the two RPMs are added.
+# The build fails unless the tag resolves to the commit, only go.mod, go.sum
+# and vendor/ change, each binary carries go1.27.5 and the raised modules, and
+# exactly the two RPMs are added.
 #
 # Build (linux/amd64 only; no local build context is sent):
-#   docker build --platform linux/amd64 -t k8s-device-plugin-cve:0.20.2-oss-r1 - < k8s-device-plugin/Dockerfile
+#   docker build --platform linux/amd64 -t k8s-device-plugin-cve:0.20.2-oss-r2 - < k8s-device-plugin/Dockerfile
 # Supplementary public scan (run outside this repository):
 #   trivy image --scanners vuln --pkg-types os,library --ignorefile '' \
 #     --ignore-unfixed=false --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
-#     --exit-code 1 k8s-device-plugin-cve:0.20.2-oss-r1
+#     --exit-code 1 k8s-device-plugin-cve:0.20.2-oss-r2
 #
 # Baseline: upstream v0.20.2, platform manifest
 #   sha256:c62cc3a8b7c35422067b0f8f7e9b04c935245d86edf1e16257951bee79f5a5ca
-#   (Trivy 0.76.2, DB 2026-11-29): 59 findings. 57 in Debian 13 packages of the
-#   base (libc6 28, libssl3t64 14, openssl-provider-fips 14, libzstd1 1), of
-#   which 15 have a fixed version and 42 have none; 2 in the Go standard
-#   library 1.27.3 of /usr/bin/shelless_ulimit and /usr/bin/sleep (fixed in
-#   1.27.4). The four plugin binaries have none. v0.20.2 is the newest release.
+#   (Trivy 0.76.2, DB 2026-12-10): 109 findings. 63 in Debian 13 packages of
+#   the base (libc6 32, libssl3t64 15, openssl-provider-fips 15, libzstd1 1),
+#   of which 49 have a fixed version and 14 have none; 32 in the four plugin
+#   binaries (each: Go standard library 1.27.4, 6, fixed in 1.27.5;
+#   golang.org/x/net v0.62.0, 2, fixed in 0.64.0); 14 in the Go standard
+#   library 1.27.3 of /usr/bin/shelless_ulimit and /usr/bin/sleep. v0.20.2 is
+#   the newest release.
 #   gcr.io/distroless/base-debian13 has 28 findings of its own; the Amazon Linux
 #   base release above has none.
 #
@@ -142,18 +149,18 @@
 #    USER and copied files) and the Makefile's BUILDFLAGS, and the version
 #    label of the upstream image config (the release build passes it as
 #    VERSION). Set the golang tag and its index digest from
-#    public.ecr.aws/docker/library/golang, the tag, commit and VERSION below,
-#    and copy the SHA-256 of the four binaries of the upstream linux/amd64
-#    image into the check. Update every version in this header, Baseline
-#    included, and the CI step.
-# 3. If a scan reports a finding in the Go binaries: move to a newer golang
-#    tag, or raise only the modules the scan names (go get <module>@<version>,
-#    go mod tidy, go mod vendor, after the clone, with GOPROXY set to
-#    https://proxy.golang.org for that step), list each raised module here
-#    (from -> to), and replace the byte-for-byte check with go version -m
-#    checks of the toolchain and the raised modules; LICENSE NOTES and CHANGES
-#    must then say that the binaries are rebuilds that differ from the upstream
-#    release binaries.
+#    public.ecr.aws/docker/library/golang (step 3) and the tag, commit and
+#    VERSION below. Update every version in this header, Baseline included,
+#    and the CI step.
+# 3. Go: use the newest patch golang tag of the minor that upstream uses, and
+#    put each module the scan names into "go get" at its fixed version
+#    (GOPROXY is https://proxy.golang.org for that step only; a new upstream
+#    tag starts with an empty list). The build prints the real go.mod change;
+#    copy it, the go.sum hashes and the module checks of the binaries into the
+#    build stage, and list each raised module under CHANGES (from -> to). If
+#    upstream's own toolchain and modules scan 0, use them and check the
+#    binaries byte for byte against the SHA-256 of the upstream linux/amd64
+#    image's files instead.
 # 4. Base: use the newest dated -minimal tag and index digest of
 #    public.ecr.aws/amazonlinux/amazonlinux and its --releasever. The build
 #    prints the real RPM change; confirm it and copy it into the expected list
@@ -162,21 +169,53 @@
 #    rN), rebuild from an empty context, scan, and open a pull request: CI runs
 #    the same build, checks and scan without publishing.
 
-FROM public.ecr.aws/docker/library/golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS build
+FROM public.ecr.aws/docker/library/golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS build
 ARG TARGETARCH
-# The module sources are vendored in the tag; nothing is downloaded.
+# The module sources are vendored in the tag; only the raise below downloads.
 ENV GOTOOLCHAIN=local GOPROXY=off
 RUN <<'SH'
 set -eu
 test "$TARGETARCH" = amd64
-test "$(go env GOVERSION)" = go1.27.4
+test "$(go env GOVERSION)" = go1.27.5
 git clone --quiet --depth 1 --branch v0.20.2 https://github.com/NVIDIA/k8s-device-plugin /build
 test "$(git -C /build rev-parse HEAD)" = 17ab9a55d400ecc8d5a6c781a35f2744907fdd60
-# The upstream build context excludes .git (.dockerignore), so the binaries
-# carry no VCS stamp.
-rm -rf /build/.git
 SH
 WORKDIR /build
+# Raise the module the scan names through the public module proxy and checksum
+# database; go mod tidy raises what it requires.
+RUN <<'SH'
+set -eu
+export GOPROXY=https://proxy.golang.org GOFLAGS=-mod=mod
+go get golang.org/x/net@v0.64.0
+go mod tidy
+go mod vendor
+# Only go.mod, go.sum and vendor/ differ from the tag; program sources are untouched.
+changed="$(git status --porcelain --untracked-files=all | cut -c4- \
+  | grep -v -e '^go\.mod$' -e '^go\.sum$' -e '^vendor/modules\.txt$' \
+      -e '^vendor/golang\.org/x/net/' -e '^vendor/golang\.org/x/sys/' || true)"
+test -z "$changed"
+# Exactly these requirements changed, to versions with the go.sum hashes of the
+# public checksum database.
+git diff -U0 go.mod | grep '^[-+][^-+]' > /tmp/go-mod-diff
+cat > /tmp/go-mod-expected <<'EOF'
+-	golang.org/x/net v0.62.0 // indirect
++	golang.org/x/net v0.64.0 // indirect
+-	golang.org/x/sys v0.49.0 // indirect
+-	golang.org/x/term v0.47.0 // indirect
+-	golang.org/x/text v0.43.0 // indirect
++	golang.org/x/sys v0.50.0 // indirect
++	golang.org/x/term v0.48.0 // indirect
++	golang.org/x/text v0.44.0 // indirect
+EOF
+diff /tmp/go-mod-expected /tmp/go-mod-diff
+grep -qxF 'golang.org/x/net v0.64.0 h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM=' go.sum
+grep -qxF 'golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=' go.sum
+grep -qxF 'golang.org/x/term v0.48.0 h1:G6UU1eiSB8nl3DzeUGt7Mg+2SctI8tPS6Z5/mBt6cOk=' go.sum
+grep -qxF 'golang.org/x/text v0.44.0 h1:YItdp/mQNGnsmrgpcdA5yQ3bnRxCfo/Tj/iByGW9GGo=' go.sum
+# The upstream build context excludes .git (.dockerignore), so the binaries
+# carry no VCS stamp.
+rm -rf /build/.git /tmp/go-mod-*
+SH
 # Same command and values as the upstream build stage (make PREFIX=/artifacts
 # cmds with the VERSION and GIT_COMMIT build arguments of the release build).
 RUN <<'SH'
@@ -184,30 +223,34 @@ set -eu
 mkdir /artifacts
 make PREFIX=/artifacts VERSION=17ab9a55 GIT_COMMIT=17ab9a55d400ecc8d5a6c781a35f2744907fdd60 cmds
 cd /artifacts
-# SHA-256 of /usr/bin/<name> in the upstream linux/amd64 image (Baseline).
-sha256sum -c - <<'EOF'
-a3bd19a708667a91bf5683ac8a35daaf0785b1c2251bcbb67c140bfea26f5516  config-manager
-ba721338f167cdfe9d738ef777d84a6526d9eeec6025a847ab2a237d8bd43d53  gpu-feature-discovery
-34f44d29524cd77d602e5d6e2a208b0af00e92beb12221f180d64e332db2c869  mps-control-daemon
-974dd22cf042f415207c811c0b1323e97110768cb48ccf536e4b611bf2c1cc10  nvidia-device-plugin
-EOF
 test "$(ls | wc -l)" = 4
+for b in config-manager gpu-feature-discovery mps-control-daemon nvidia-device-plugin; do
+  go version -m "$b" > /tmp/buildinfo
+  head -1 /tmp/buildinfo | grep -qx "$b: go1.27.5"
+  grep -qx '	build	CGO_ENABLED=1' /tmp/buildinfo
+  grep '	build	-ldflags=' /tmp/buildinfo | grep -F 'gitCommit=17ab9a55d400ecc8d5a6c781a35f2744907fdd60' | grep -qF 'version=17ab9a55'
+  # Every golang.org/x module a binary links is at the raised version or not raised.
+  awk '$1 == "dep" && $2 ~ /^golang\.org\/x\/(net|sys|term|text)$/ { print $2, $3 }' /tmp/buildinfo > /tmp/deps
+  grep -vxE 'golang\.org/x/(net v0\.64\.0|sys v0\.50\.0|term v0\.48\.0|text v0\.44\.0)' /tmp/deps && exit 1
+  grep -qx 'golang.org/x/net v0.64.0' /tmp/deps
+done
+rm -f /tmp/buildinfo /tmp/deps
 SH
 
 # The dated tag only documents the digest; AL2023 repositories are locked to
 # this image's release, so the pinned RPMs below resolve identically.
-FROM public.ecr.aws/amazonlinux/amazonlinux:2023.12.20261127.0-minimal@sha256:def78a1e7b7c3dc3e6a840ec5b70c94dddcb97099117ae1ba34dc7a39b8ba61d
+FROM public.ecr.aws/amazonlinux/amazonlinux:2023.12.20261209.0-minimal@sha256:9cddb4769c6ef84fc913e64b14bc1986b92e9bf2854d9bdcd18b6015b2cdf8fb
 RUN <<'SH'
 set -eu
 rpm -qa | sort > /tmp/rpm-before
-dnf -y --releasever=2023.12.20261127 --setopt=install_weak_deps=0 --nodocs install \
+dnf -y --releasever=2023.12.20261209 --setopt=install_weak_deps=0 --nodocs install \
     util-linux-core-2.37.4-1.amzn2023.0.7
 # Only the intended packages changed.
 rpm -qa | sort > /tmp/rpm-after
 { comm -23 /tmp/rpm-before /tmp/rpm-after | sed 's/^/- /'
   comm -13 /tmp/rpm-before /tmp/rpm-after | sed 's/^/+ /'; } > /tmp/rpm-diff
 cat > /tmp/rpm-expected <<'EOF'
-+ systemd-libs-252.23-15.amzn2023.x86_64
++ systemd-libs-252.23-16.amzn2023.x86_64
 + util-linux-core-2.37.4-1.amzn2023.0.7.x86_64
 EOF
 # The minimal image has no diff; print the real change on a mismatch.
@@ -232,10 +275,10 @@ ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/busybox"
     NVIDIA_VISIBLE_DEVICES="all" \
     NVIDIA_DRIVER_CAPABILITIES="compute,utility"
 LABEL org.opencontainers.image.source="https://github.com/ppippi-dev/docker-images-for-cve" \
-      org.opencontainers.image.version="0.20.2-oss-r1" \
-      org.opencontainers.image.base.name="public.ecr.aws/amazonlinux/amazonlinux:2023.12.20261127.0-minimal" \
-      org.opencontainers.image.base.digest="sha256:def78a1e7b7c3dc3e6a840ec5b70c94dddcb97099117ae1ba34dc7a39b8ba61d" \
-      org.opencontainers.image.description="NVIDIA device plugin for Kubernetes v0.20.2 rebuilt from the upstream tag on Amazon Linux 2023 minimal; requires a fresh vulnerability scan and a GPU node test before use"
+      org.opencontainers.image.version="0.20.2-oss-r2" \
+      org.opencontainers.image.base.name="public.ecr.aws/amazonlinux/amazonlinux:2023.12.20261209.0-minimal" \
+      org.opencontainers.image.base.digest="sha256:9cddb4769c6ef84fc913e64b14bc1986b92e9bf2854d9bdcd18b6015b2cdf8fb" \
+      org.opencontainers.image.description="NVIDIA device plugin for Kubernetes v0.20.2 rebuilt from the upstream tag on Amazon Linux 2023 minimal with Go 1.27.5 and raised golang.org/x modules; requires a fresh vulnerability scan and a GPU node test before use"
 WORKDIR /app
 USER 0:0
 ENTRYPOINT ["nvidia-device-plugin"]
