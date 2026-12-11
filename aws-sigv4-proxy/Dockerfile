@@ -45,9 +45,9 @@
 #   No runtime/compiler exceptions: every component must satisfy CVSS v3 = 0.
 #   Any v3 score > 0, unknown/malformed assessment, or scanner error blocks.
 # - Preserve upstream license notices; an image contains multiple licenses.
-# - image.version is <upstream>-<variant>-rN (1.13.1-oss-r1). Main
+# - image.version is <upstream>-<variant>-rN (1.13.1-oss-r2). Main
 #   publishes each image.version once as v<image.version>; a published version
-#   tag is never re-pointed. Raise rN (-r1 -> -r2) to publish a rebuild of the
+#   tag is never re-pointed. Raise rN (-r2 -> -r3) to publish a rebuild of the
 #   same upstream release; start again at -r1 for a new upstream tag.
 #
 # SCAN SCOPE
@@ -61,10 +61,12 @@
 #
 # CHANGES AGAINST THE UPSTREAM IMAGE, and nothing else
 # - /aws-sigv4-proxy is rebuilt from tag v1.13.1
-#   (67b04a6023e224a2d06c600e0ebcb0866af00f21) with Go 1.26.11 instead of
-#   1.26.9, using the upstream Dockerfile's build: CGO_ENABLED=0 GOOS=linux
-#   go build ./cmd/aws-sigv4-proxy, no ldflags (upstream sets no version
-#   stamp; the program has no --version flag).
+#   (67b04a6023e224a2d06c600e0ebcb0866af00f21) with Go 1.27.5 instead of
+#   1.26.9 (the go directive stays go 1.26.9; the scanner lists
+#   CVE-2026-97050, encoding/json, as fixed only in Go 1.27.5, so no Go 1.26
+#   release scans clean), using the upstream Dockerfile's build:
+#   CGO_ENABLED=0 GOOS=linux go build ./cmd/aws-sigv4-proxy, no ldflags
+#   (upstream sets no version stamp; the program has no --version flag).
 # - golang.org/x/sys v0.21.0 -> v0.44.0 (go get, go mod tidy, go mod vendor).
 #   No other module version changes; only go.mod, go.sum and vendor/ differ
 #   from the tag. The build info therefore reads mod v1.13.1+dirty and
@@ -81,11 +83,11 @@
 #   labels below are added (upstream has none).
 #
 # Build (linux/amd64 only; no local build context is sent):
-#   docker build --platform linux/amd64 -t aws-sigv4-proxy-cve:1.13.1-oss-r1 - < aws-sigv4-proxy/Dockerfile
+#   docker build --platform linux/amd64 -t aws-sigv4-proxy-cve:1.13.1-oss-r2 - < aws-sigv4-proxy/Dockerfile
 # Supplementary public scan (run outside this repository):
 #   trivy image --scanners vuln --pkg-types os,library --ignorefile '' \
 #     --ignore-unfixed=false --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
-#     --exit-code 1 aws-sigv4-proxy-cve:1.13.1-oss-r1
+#     --exit-code 1 aws-sigv4-proxy-cve:1.13.1-oss-r2
 # The build also runs the upstream unit tests. CI also checks --help on a
 # read-only root as root and as uid 65534, and starts the proxy with generated
 # dummy credentials and no network: it answers 502 while its upstream is
@@ -96,10 +98,11 @@
 #
 # Baseline: upstream 1.13.1, platform manifest
 #   sha256:18f1812218a6ff25b93a8a66557b78beb055e1e2ee0866ede216d858e7d446a9
-#   (Trivy 0.76.2, DB 2026-11-29): 3 findings, all in the Go binary and all with
-#   a fixed version: 1 in golang.org/x/sys v0.21.0 (fixed in 0.44.0) and 2 in
-#   the Go 1.26.9 standard library (fixed in 1.26.10 and 1.26.11). No OS
-#   packages. 1.13.1 is the newest release.
+#   (Trivy 0.76.2, DB 2026-12-10): 9 findings, all in the Go binary and all with
+#   a fixed version: 1 in golang.org/x/sys v0.21.0 (fixed in 0.44.0) and 8 in
+#   the Go 1.26.9 standard library (1 fixed in 1.26.10, 1 in 1.26.11, 5 in
+#   1.26.12 and 1.27.5, 1 in 1.27.5 only). No OS packages. 1.13.1 is the newest
+#   release.
 #
 # UPKEEP (a new upstream tag, a new Go release, or a new finding)
 # 1. Upstream: find the newest tag of awslabs/aws-sigv4-proxy and the index
@@ -112,7 +115,8 @@
 #    the upstream Dockerfile and .github/actions/build-packages for changed
 #    build flags and the image config (docker buildx imagetools inspect --raw on
 #    the platform manifest's config) for a changed ENTRYPOINT, USER or files.
-# 3. Use the newest Go patch release of the line upstream's go.mod names
+# 3. Use the newest Go patch release of the line upstream's go.mod names, or
+#    of the newer line when the scan lists a fix only there (now 1.27)
 #    (public.ecr.aws/docker/library/golang:<version>, index digest) and the
 #    newest alpine:3.y digest for the CA bundle; update the version, owner and
 #    checksum checks.
@@ -135,13 +139,13 @@ echo '5961c0a3c65459931c023e0075c09733f09aea4ca439cb85bc4a08bb4f3f568b  /etc/ssl
 test "$(stat -c %u:%g:%a /etc/ssl/certs/ca-certificates.crt)" = 0:0:644
 SH
 
-FROM public.ecr.aws/docker/library/golang:1.26.11@sha256:6e59e17a20f13c102e49d82dffab66d41cffe6c266b225d82794328aea859ab5 AS build
+FROM public.ecr.aws/docker/library/golang:1.27.5@sha256:136941523eae697a27517a6ecc060bdb3638096779dc6159a0760eb4f784a0cd AS build
 ARG TARGETARCH
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux
 RUN <<'SH'
 set -eu
 test "$TARGETARCH" = amd64
-test "$(go env GOVERSION)" = go1.26.11
+test "$(go env GOVERSION)" = go1.27.5
 git clone --quiet --depth 1 --branch v1.13.1 https://github.com/awslabs/aws-sigv4-proxy /src
 test "$(git -C /src rev-parse HEAD)" = 67b04a6023e224a2d06c600e0ebcb0866af00f21
 test "$(cat /src/VERSION)" = 1.13.1
@@ -165,7 +169,7 @@ go test ./...
 # The upstream Dockerfile's build command.
 go build -o /out/aws-sigv4-proxy ./cmd/aws-sigv4-proxy
 go version -m /out/aws-sigv4-proxy > /tmp/buildinfo
-head -1 /tmp/buildinfo | grep -qx '/out/aws-sigv4-proxy: go1.26.11'
+head -1 /tmp/buildinfo | grep -qx '/out/aws-sigv4-proxy: go1.27.5'
 grep -qx '	mod	github.com/awslabs/aws-sigv4-proxy	v1.13.1+dirty	' /tmp/buildinfo
 grep -qx '	build	vcs.revision=67b04a6023e224a2d06c600e0ebcb0866af00f21' /tmp/buildinfo
 grep -qx '	build	CGO_ENABLED=0' /tmp/buildinfo
@@ -196,8 +200,8 @@ COPY --from=build /out/aws-sigv4-proxy /aws-sigv4-proxy
 COPY --from=build /out/licenses/ /usr/share/licenses/
 ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 LABEL org.opencontainers.image.source="https://github.com/ppippi-dev/docker-images-for-cve" \
-      org.opencontainers.image.version="1.13.1-oss-r1" \
+      org.opencontainers.image.version="1.13.1-oss-r2" \
       org.opencontainers.image.licenses="Apache-2.0 AND MIT AND BSD-3-Clause AND MPL-2.0" \
-      org.opencontainers.image.description="AWS SigV4 Proxy 1.13.1 rebuilt from the upstream tag with Go 1.26.11 and golang.org/x/sys 0.44.0; requires a fresh vulnerability scan before use"
+      org.opencontainers.image.description="AWS SigV4 Proxy 1.13.1 rebuilt from the upstream tag with Go 1.27.5 and golang.org/x/sys 0.44.0; requires a fresh vulnerability scan before use"
 WORKDIR /
 ENTRYPOINT ["./aws-sigv4-proxy"]
