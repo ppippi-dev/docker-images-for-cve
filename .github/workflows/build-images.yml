@@ -163,15 +163,16 @@ jobs:
     steps:
       - *checkout
       - &disk
-        name: Free runner disk for the large vLLM image
-        if: matrix.oss == 'vllm'
+        name: Free runner disk for the large vLLM image and the Grafana build
+        if: matrix.oss == 'vllm' || matrix.oss == 'grafana'
         shell: bash
         run: |
           set -euo pipefail
           df -h /
-          # The ~10 GB (uncompressed) image needs about 25 GB while it is built and
-          # exported, plus scanner and Podman copies. Hosted runners guarantee 14 GB;
-          # remove preinstalled SDKs that these jobs never use.
+          # The ~10 GB (uncompressed) vLLM image needs about 25 GB while it is built
+          # and exported, plus scanner and Podman copies; the Grafana build stages
+          # need about 16 GB. Hosted runners guarantee 14 GB; remove preinstalled
+          # SDKs that these jobs never use.
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
             /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell \
             /usr/local/share/chromium /opt/microsoft /opt/google /usr/local/julia*
@@ -179,7 +180,7 @@ jobs:
           df -h /
           available_gb="$(df --output=avail -BG / | tail -1 | tr -dc 0-9)"
           if [ "$available_gb" -lt 35 ]; then
-            echo "::error::Only ${available_gb} GB free on /; the vLLM build needs at least 35 GB"
+            echo "::error::Only ${available_gb} GB free on /; this build needs at least 35 GB"
             exit 1
           fi
       - &build
@@ -984,6 +985,99 @@ jobs:
           grep -q "Switching to dedicated user 'mysql'" "$RUNNER_TEMP/mdb-root.log"
           test "$(client ci-mdbroot root "$root_password" -e 'SELECT CURRENT_USER()')" = root@%
           echo 'PASS uid 999 read-only and root starts, init scripts with non-ASCII rows, healthcheck.sh, TCP password logins, restart on the same volume'
+      - &grafana_runtime
+        name: Verify Grafana as uid 472 on a read-only root without network (version, health, bundled plugin backends, tempo without backend)
+        if: matrix.oss == 'grafana'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::Grafana check failed at line $LINENO: $BASH_COMMAND"' ERR
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$LOCAL_IMAGE")" = '["/run.sh"]'
+          test "$(docker image inspect --format '{{json .Config.Cmd}}' "$LOCAL_IMAGE")" = null
+          test "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_IMAGE")" = 472
+          test "$(docker image inspect --format '{{.Config.WorkingDir}}' "$LOCAL_IMAGE")" = /usr/share/grafana
+          test "$(docker image inspect --format '{{json .Config.ExposedPorts}}' "$LOCAL_IMAGE")" = '{"3000/tcp":{}}'
+          test "$(docker image inspect --format '{{json .Config.Volumes}}' "$LOCAL_IMAGE")" = null
+          # The 15 rebuilt (unsigned) plugins; tempo is kept without its backend.
+          plugins=cloudwatch,elasticsearch,grafana-azure-monitor-datasource,grafana-postgresql-datasource,grafana-pyroscope-datasource,influxdb,jaeger,loki,mssql,mysql,opentsdb,prometheus,stackdriver,tempo,zipkin
+          backends="$(tr , '\n' <<<"$plugins" | grep -vx tempo | paste -sd, -)"
+          test "$(docker image inspect --format '{{json .Config.Env}}' "$LOCAL_IMAGE")" = \
+            '["PATH=/usr/share/grafana/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","GF_PATHS_CONFIG=/etc/grafana/grafana.ini","GF_PATHS_DATA=/var/lib/grafana","GF_PATHS_HOME=/usr/share/grafana","GF_PATHS_LOGS=/var/log/grafana","GF_PATHS_PLUGINS=/var/lib/grafana/plugins","GF_PATHS_PROVISIONING=/etc/grafana/provisioning","GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS='"$plugins"'"]'
+          trap 'docker logs ci-grafana > "$RUNNER_TEMP/grafana.log" 2>&1 || true; docker rm -f ci-grafana >/dev/null 2>&1 || true' EXIT
+          ro=(--user 472 --read-only --cap-drop ALL --security-opt no-new-privileges --network none)
+          version="$(docker run --rm "${ro[@]}" --entrypoint grafana "$LOCAL_IMAGE" server -v)"
+          echo "$version"
+          test "$version" = 'Version 13.4.0 (commit: 4382f47d9e675888cc1d547a3c6dd559b255a358, branch: HEAD)'
+          test "$(docker run --rm "${ro[@]}" --entrypoint grafana "$LOCAL_IMAGE" cli --version)" = 'grafana version 13.4.0'
+          docker run --rm "${ro[@]}" --entrypoint sh "$LOCAL_IMAGE" -c '
+            set -eu
+            test "$(id -u):$(id -g)" = 472:0
+            test "$(cat /.grafana-version)" = "13.4.0 (commit: 4382f47d9e675888cc1d547a3c6dd559b255a358, branch: HEAD)"
+            licenses=/usr/share/licenses/grafana
+            grep -q "GNU AFFERO GENERAL PUBLIC LICENSE" "$licenses/LICENSE"
+            grep -q "AGPL-3.0-only" "$licenses/LICENSING.md"
+            grep -q "commit 4382f47d9e675888cc1d547a3c6dd559b255a358" "$licenses/SOURCE"
+            grep -q "^	golang.org/x/net v0.64.0 " "$licenses/source/grafana/go.mod"
+            test "$(wc -l < "$licenses/source/plugins/plugins.txt")" = 15
+            cd /usr/share/grafana/data/plugins-bundled
+            test -f canvas/MANIFEST.txt
+            for id in $(echo "$1" | tr , " "); do
+              test ! -e "$id/MANIFEST.txt"
+              test -s "$licenses/source/plugins/$id/go.mod"
+            done
+            for id in $(echo "$2" | tr , " "); do
+              test -x "$id"/gpx_*_linux_amd64
+            done
+            test -z "$(ls tempo | grep "^gpx_")"
+            grep -qx "    \"backend\": false," tempo/plugin.json
+            ! grep -q "\"executable\"" tempo/plugin.json
+            grep -q "tempo plugin is included without its backend" "$licenses/SOURCE"' sh "$plugins" "$backends"
+          echo 'PASS version, image files and plugin directories'
+          # A fresh admin password for this disposable container only.
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          docker run -d --name ci-grafana "${ro[@]}" \
+            --tmpfs /var/lib/grafana:rw,uid=472,gid=0,mode=0770 --tmpfs /var/log/grafana:rw,uid=472,gid=0,mode=0770 \
+            --tmpfs /tmp:rw,exec,mode=1777 -e "GF_SECURITY_ADMIN_PASSWORD=$password" "$LOCAL_IMAGE" >/dev/null
+          api() {
+            printf 'user = "admin:%s"\n' "$password" |
+              docker exec -i ci-grafana curl -fsS -K - "${@:2}" "http://127.0.0.1:3000$1"
+          }
+          for attempt in $(seq 1 90); do
+            if health="$(docker exec ci-grafana curl -fsS http://127.0.0.1:3000/api/health 2>/dev/null)" &&
+               grep -q '"database": *"ok"' <<<"$health"; then break; fi
+            if [ "$attempt" = 90 ]; then docker logs ci-grafana; exit 1; fi
+            sleep 2
+          done
+          echo "$health"
+          grep -q '"version": *"13.4.0"' <<<"$health"
+          test "$(docker exec ci-grafana stat -c %u /proc/1)" = 472
+          api /api/plugins/errors > "$RUNNER_TEMP/plugin-errors.json"
+          test "$(jq length "$RUNNER_TEMP/plugin-errors.json")" = 0
+          api '/api/plugins?type=datasource' > "$RUNNER_TEMP/plugins.json"
+          for id in $(tr , ' ' <<<"$plugins"); do
+            jq -e --arg id "$id" '.[] | select(.id == $id and .signature == "unsigned")' "$RUNNER_TEMP/plugins.json" >/dev/null
+          done
+          for id in $(tr , ' ' <<<"$backends"); do
+            # The metrics come from the plugin's own backend process.
+            metrics="$(api "/api/plugins/$id/metrics")"
+            grep -q '^go_goroutines ' <<<"$metrics"
+          done
+          # tempo: no backend process; its data source proxy still forwards HTTP
+          # requests (here to Grafana's own /api/health), backend queries do not run.
+          ! api /api/plugins/tempo/metrics >/dev/null 2>&1
+          api /api/datasources -X POST -H 'Content-Type: application/json' \
+            -d '{"name":"tempo","type":"tempo","uid":"tempo","access":"proxy","url":"http://127.0.0.1:3000"}' >/dev/null
+          api /api/datasources/proxy/uid/tempo/api/health | grep -q '"database": *"ok"'
+          query="$(printf 'user = "admin:%s"\n' "$password" |
+            docker exec -i ci-grafana curl -sS -K - -X POST -H 'Content-Type: application/json' \
+              -d '{"queries":[{"refId":"A","datasource":{"uid":"tempo"},"queryType":"traceql","query":"{}"}],"from":"now-1h","to":"now"}' \
+              http://127.0.0.1:3000/api/ds/query)"
+          grep -q 'Plugin unavailable' <<<"$query"
+          api '/api/plugins?type=panel' > "$RUNNER_TEMP/panels.json"
+          jq -e '.[] | select(.id == "canvas" and .signature == "valid")' "$RUNNER_TEMP/panels.json" >/dev/null
+          echo 'PASS /api/health database ok, no plugin errors, prometheus and the other 13 backends running, tempo proxy without backend'
       - &scanner
         name: Install checksum-pinned Trivy 0.76.1
         shell: bash
@@ -1231,6 +1325,7 @@ jobs:
       - *kube_rbac_proxy_runtime
       - *k8s_device_plugin_runtime
       - *mariadb_runtime
+      - *grafana_runtime
       - *scanner
       - *scan
       - *identity

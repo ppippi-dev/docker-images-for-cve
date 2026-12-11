@@ -65,15 +65,17 @@ recipe's checks, scans it with Trivy and publishes it to
 | `kube-rbac-proxy` | `quay.io/brancz/kube-rbac-proxy:v0.23.1` | Rebuilds the binary from the v0.23.1 tag with Go 1.27.4 and raised golang.org/x and OpenTelemetry module versions (and what they require), on a newer distroless static Debian 13 nonroot base; entrypoint, user and ports unchanged. |
 | `k8s-device-plugin` | `nvcr.io/nvidia/k8s-device-plugin:v0.20.2` | Rebuilds the four binaries from the v0.20.2 tag with Go 1.27.5 and golang.org/x/net raised to 0.64.0 (and what it requires) on Amazon Linux 2023 minimal with util-linux-core; busybox and the NVIDIA distroless base are not used. |
 | `mariadb` | `mariadb:12.3.4-ubi10` | Replaces gosu with a shell stand-in on util-linux nsenter; RPMs, MariaDB files and configuration unchanged. |
+| `grafana` | Grafana OSS 13.4.0 (`docker.io/grafana/grafana:13.4.0`) | Assembles the release tarball (pinned by SHA-256) on the Alpine 3.24.4 base as upstream does, with Alpine OpenSSL, zlib and busybox upgraded; rebuilds `grafana` from the v13.4.0 tag and the backends of all 15 bundled data source plugins from their tags with Go 1.27.5 and raised golang.org/x/net, x/crypto and OpenTelemetry modules; the rebuilt plugins lose their Grafana signature and are allowed as unsigned through `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS`; the tempo plugin is kept without its backend (its data source proxy works, Grafana-side Tempo queries do not); frontend and configuration unchanged. |
 
 A rebuilt binary is not the upstream release binary: it comes from the same
 tag with the dependency versions and backported upstream changes the recipe
 header lists. `vault-secrets-operator`
 is source-available under the Business Source License 1.1, not open source;
 its use, including the limit on production use, is governed by that license
-(see the recipe header and `/usr/share/licenses` in the image). `tempo` is
-AGPL-3.0: whoever redistributes the image, or runs it for users over a
-network, takes on that license's source obligations (see the recipe header).
+(see the recipe header and `/usr/share/licenses` in the image). `tempo` and
+`grafana` are AGPL-3.0: whoever redistributes the image, or runs it for users
+over a network, takes on that license's source obligations (see the recipe
+header).
 
 A recipe whose fresh scan fails is not republished and nothing is deleted; its
 published version stays as it was until the recipe is updated (see Upkeep).
