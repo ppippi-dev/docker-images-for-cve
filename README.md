@@ -18,8 +18,14 @@ recipe's checks, scans it with Trivy and publishes it to
   upstream source at a pinned tag and commit with a fixed toolchain, and in
   that rebuild raise the versions of vulnerable dependencies to exact versions
   (for Go: `go get`, `go mod tidy` and, where upstream vendors, `go mod
-  vendor`). The recipe header lists every raised dependency, and the build
-  fails if anything else changes. Not allowed: editing upstream program
+  vendor`). Where a raised dependency breaks the build, the rebuild may
+  apply, file by file, the diff of a named upstream commit that adapts that
+  file to it. The commit must be merged to the default branch of the same
+  upstream repository; the build fetches it by full hash and checks the
+  resulting file by blob hash; and the change is dropped as soon as an
+  upstream release carries it. The recipe header lists every raised
+  dependency and every such file with its commit, and the build fails if
+  anything else changes. Not allowed: any other edit of upstream program
   source files.
 - Nothing of any private project or organization in files, commit messages or
   branch names: no host, registry, account, cluster, namespace, environment,
@@ -53,7 +59,7 @@ recipe's checks, scans it with Trivy and publishes it to
 | `vllm` | vLLM 0.34.0 | Unmodified PyPI wheels, hash-locked, on Amazon Linux 2023 minimal; setuptools raised above vLLM's cap and tilelang above its exact pin; `VLLM_USE_AOT_COMPILE=0` by default. |
 | `postgres` | `postgres:16.16-alpine3.24` | Upgrades Alpine OpenSSL, libxml2 and busybox and replaces gosu with Alpine's su-exec; PostgreSQL files unchanged. |
 | `nginx-ingress` | `public.ecr.aws/nginx/nginx-ingress:5.8.1-alpine` | Upgrades Alpine busybox and OpenSSL and rebuilds the controller from the v5.8.1 tag with Go 1.27.5 and golang.org/x/net raised to 0.64.0; nginx, modules and templates unchanged. |
-| `tempo` | Grafana Tempo 3.1.1 (`docker.io/grafana/tempo:3.1.1`) | Rebuilds `/tempo` from the v3.1.1 tag with Go 1.27.4 and raised go-jose, golang.org/x/net and x/crypto and OpenTelemetry Go module versions (and what they require); distroless static-debian13 base in place of static-debian12; program source unchanged. |
+| `tempo` | Grafana Tempo 3.1.2 (`docker.io/grafana/tempo:3.1.2`) | Rebuilds `/tempo` from the v3.1.2 tag with Go 1.27.5, golang.org/x/net raised to 0.64.0 and the OpenTelemetry Collector modules raised to the versions of the upstream main branch (configgrpc and confighttp 1.71.0, and what they require), with the receiver shim change of upstream commit dfe21cec8 that they need; distroless static-debian13 base in place of static-debian12. |
 | `aws-sigv4-proxy` | AWS SigV4 Proxy 1.13.1 (`public.ecr.aws/aws-observability/aws-sigv4-proxy:1.13.1`) | Rebuilt from the v1.13.1 tag with Go 1.26.11 and golang.org/x/sys raised to 0.44.0, on scratch as upstream with the Alpine CA bundle; license files added. |
 | `vault-secrets-operator` | `public.ecr.aws/hashicorp/vault-secrets-operator:1.6.2` (BUSL-1.1) | Rebuilds the manager from tag v1.6.2 with Go 1.27.4 and raised go-jose, golang.org/x/crypto, golang.org/x/net and OpenTelemetry modules on a newer distroless static Debian 13 base; CRD scripts and runtime config unchanged; the license is also added under `/usr/share/licenses`. |
 | `kube-rbac-proxy` | `quay.io/brancz/kube-rbac-proxy:v0.23.1` | Rebuilds the binary from the v0.23.1 tag with Go 1.27.4 and raised golang.org/x and OpenTelemetry module versions (and what they require), on a newer distroless static Debian 13 nonroot base; entrypoint, user and ports unchanged. |
@@ -61,7 +67,8 @@ recipe's checks, scans it with Trivy and publishes it to
 | `mariadb` | `mariadb:12.3.4-ubi10` | Replaces gosu with a shell stand-in on util-linux nsenter; RPMs, MariaDB files and configuration unchanged. |
 
 A rebuilt binary is not the upstream release binary: it comes from the same
-tag with the dependency versions the recipe header lists. `vault-secrets-operator`
+tag with the dependency versions and backported upstream changes the recipe
+header lists. `vault-secrets-operator`
 is source-available under the Business Source License 1.1, not open source;
 its use, including the limit on production use, is governed by that license
 (see the recipe header and `/usr/share/licenses` in the image). `tempo` is
