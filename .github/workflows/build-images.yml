@@ -664,7 +664,7 @@ jobs:
           ro=(--user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges --network none)
           docker run --rm "${ro[@]}" "$LOCAL_IMAGE" --version > "$RUNNER_TEMP/vso-version.txt"
           grep -q 'GitVersion:"1.6.2", GitCommit:"ade4f948881d5d14822f56b44e2de0d6ea8217a6"' "$RUNNER_TEMP/vso-version.txt"
-          grep -q 'GoVersion:"go1.27.4", Compiler:"gc", Platform:"linux/amd64"' "$RUNNER_TEMP/vso-version.txt"
+          grep -q 'GoVersion:"go1.27.5", Compiler:"gc", Platform:"linux/amd64"' "$RUNNER_TEMP/vso-version.txt"
           docker run --rm "${ro[@]}" "$LOCAL_IMAGE" -help > "$RUNNER_TEMP/vso-help.txt" 2>&1
           grep -q -e '-leader-elect' "$RUNNER_TEMP/vso-help.txt"
           grep -q -e '-health-probe-bind-address' "$RUNNER_TEMP/vso-help.txt"

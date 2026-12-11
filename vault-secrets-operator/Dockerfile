@@ -3,7 +3,7 @@
 # LICENSE NOTES
 # Rebuild of HashiCorp Vault Secrets Operator 1.6.2 (linux/amd64) from the
 # public v1.6.2 tag (commit ade4f948881d5d14822f56b44e2de0d6ea8217a6) with Go
-# 1.27.4 and raised Go module versions (see CHANGES). Program source files are
+# 1.27.5 and raised Go module versions (see CHANGES). Program source files are
 # not edited; go.mod and go.sum are. The binary is this rebuild, not the
 # upstream release binary, and it is not provided or supported by HashiCorp.
 # - Vault Secrets Operator is under the Business Source License 1.1
@@ -80,9 +80,9 @@
 #   No runtime/compiler exceptions: every component must satisfy CVSS v3 = 0.
 #   Any v3 score > 0, unknown/malformed assessment, or scanner error blocks.
 # - Preserve upstream license notices; an image contains multiple licenses.
-# - image.version is <upstream>-<variant>-rN (1.6.2-oss-r1). Main
+# - image.version is <upstream>-<variant>-rN (1.6.2-oss-r2). Main
 #   publishes each image.version once as v<image.version>; a published version
-#   tag is never re-pointed. Raise rN (-r1 -> -r2) to publish a rebuild of the
+#   tag is never re-pointed. Raise rN (-r2 -> -r3) to publish a rebuild of the
 #   same upstream release; start again at -r1 for a new upstream tag.
 #
 # SCAN SCOPE
@@ -104,16 +104,16 @@
 #   equals upstream.
 # - /vault-secrets-operator is rebuilt from the v1.6.2 tag with upstream's own
 #   build (make ci-build, VERSION=1.6.2, CGO_ENABLED=0, upstream ldflags) and
-#   Go 1.27.4 in place of 1.27.3. Go modules raised (go get, then go mod tidy;
+#   Go 1.27.5 in place of 1.27.3. Go modules raised (go get, then go mod tidy;
 #   upstream does not vendor), for the scan:
 #     github.com/go-jose/go-jose/v4 v4.1.4 -> v4.1.6
 #     go.opentelemetry.io/otel/trace v1.45.0 -> v1.47.0
-#     golang.org/x/crypto v0.58.0 -> v0.59.0
-#     golang.org/x/net v0.61.0 -> v0.62.0
+#     golang.org/x/net v0.61.0 -> v0.64.0
 #   and forced by the module graph:
 #     go.opentelemetry.io/otel v1.45.0 -> v1.47.0
 #     go.opentelemetry.io/otel/metric v1.45.0 -> v1.47.0
 #     go.opentelemetry.io/otel/log (not in the graph before) -> v1.47.0
+#     golang.org/x/crypto v0.58.0 -> v0.60.0
 #     golang.org/x/sync v0.24.0 -> v0.25.0
 #     golang.org/x/sys v0.49.0 -> v0.50.0
 #     golang.org/x/telemetry v0.0.0-20260924152758-ed294f943157 ->
@@ -123,7 +123,7 @@
 #     golang.org/x/tools v0.51.0 -> v0.52.0
 #   The go directive stays go 1.27.3. --version reports GitVersion 1.6.2 and
 #   the tag's commit as upstream, with GitTreeState dirty (go.mod and go.sum
-#   differ from the tag), GoVersion go1.27.4 and the BuildDate of this build;
+#   differ from the tag), GoVersion go1.27.5 and the BuildDate of this build;
 #   the build info records the main module as v1.6.2+dirty and vcs.modified
 #   true. go.opentelemetry.io/otel/log is now linked into the binary (120
 #   modules; upstream 119); x/telemetry and x/tools are not linked.
@@ -139,11 +139,11 @@
 # differ from the tag and the binary reports version 1.6.2.
 #
 # Build (linux/amd64 only; no local build context is sent):
-#   docker build --platform linux/amd64 -t vault-secrets-operator-cve:1.6.2-oss-r1 - < vault-secrets-operator/Dockerfile
+#   docker build --platform linux/amd64 -t vault-secrets-operator-cve:1.6.2-oss-r2 - < vault-secrets-operator/Dockerfile
 # Supplementary public scan (run outside this repository):
 #   trivy image --scanners vuln --pkg-types os,library --ignorefile '' \
 #     --ignore-unfixed=false --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
-#     --exit-code 1 vault-secrets-operator-cve:1.6.2-oss-r1
+#     --exit-code 1 vault-secrets-operator-cve:1.6.2-oss-r2
 # CI also checks the image config, runs --version and -help as uid 65532 on a
 # read-only root with no network, checks the license files and CRD manifests,
 # and runs the upgrade-crds link, which must fail on the missing Kubernetes
@@ -156,13 +156,14 @@
 # Baseline: upstream public.ecr.aws/hashicorp/vault-secrets-operator:1.6.2,
 #   platform manifest
 #   sha256:0e53c94cd2571a535d9aa36657f807c2f683ae9271e58cad203e1dc4318b7f54
-#   (Trivy 0.76.2, DB 2026-11-29): 9 findings, all with a fixed version: 1 in
+#   (Trivy 0.76.2, DB 2026-12-10): 17 findings, all with a fixed version: 1 in
 #   the Debian package ca-certificates 20250419 (fixed in 20250419+deb13u1) and
-#   8 in /vault-secrets-operator: go-jose/v4 v4.1.4 (3, fixed in 4.1.5 and
-#   4.1.6), golang.org/x/net v0.61.0 (2, fixed in 0.62.0), golang.org/x/crypto
-#   v0.58.0 (1, fixed in a pseudo-version after 0.58.0; v0.59.0 is the first
-#   tag), go.opentelemetry.io/otel/trace v1.45.0 (1, fixed in 1.47.0) and the
-#   Go 1.27.3 standard library (1, fixed in 1.27.4). 1.6.2 is the newest release.
+#   16 in /vault-secrets-operator: go-jose/v4 v4.1.4 (3, fixed in 4.1.5 and
+#   4.1.6), golang.org/x/net v0.61.0 (4, fixed in 0.62.0 and 0.64.0),
+#   golang.org/x/crypto v0.58.0 (1, fixed in a pseudo-version after 0.58.0;
+#   v0.59.0 is the first tag), go.opentelemetry.io/otel/trace v1.45.0 (1, fixed
+#   in 1.47.0) and the Go 1.27.3 standard library (7, fixed in 1.27.4 and
+#   1.27.5). 1.6.2 is the newest release.
 #
 # UPKEEP (a new upstream tag, a new distroless or Go release, or a new finding)
 # 1. Upstream: find the newest release and its image index digest with
@@ -189,7 +190,7 @@
 #    rebuild from an empty context, scan, and open a pull request: CI runs the
 #    same build, checks and scan without publishing.
 
-FROM public.ecr.aws/docker/library/golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS build
+FROM public.ecr.aws/docker/library/golang:1.27.5@sha256:136941523eae697a27517a6ecc060bdb3638096779dc6159a0760eb4f784a0cd AS build
 ARG TARGETARCH
 ENV GOTOOLCHAIN=local \
     GOOS=linux \
@@ -198,7 +199,7 @@ ENV GOTOOLCHAIN=local \
 RUN <<'SH'
 set -eu
 test "$TARGETARCH" = amd64
-test "$(go env GOVERSION)" = go1.27.4
+test "$(go env GOVERSION)" = go1.27.5
 git clone --quiet --depth 1 --branch v1.6.2 https://github.com/hashicorp/vault-secrets-operator /src
 cd /src
 test "$(git rev-parse HEAD)" = ade4f948881d5d14822f56b44e2de0d6ea8217a6
@@ -210,8 +211,7 @@ go list -m all | sort > /tmp/mods-before
 go get \
   github.com/go-jose/go-jose/v4@v4.1.6 \
   go.opentelemetry.io/otel/trace@v1.47.0 \
-  golang.org/x/crypto@v0.59.0 \
-  golang.org/x/net@v0.62.0
+  golang.org/x/net@v0.64.0
 go mod tidy
 
 # Only the intended module versions changed, and only go.mod and go.sum.
@@ -236,8 +236,8 @@ cat > /tmp/mods-expected <<'EOF'
 + go.opentelemetry.io/otel/log v1.47.0
 + go.opentelemetry.io/otel/metric v1.47.0
 + go.opentelemetry.io/otel/trace v1.47.0
-+ golang.org/x/crypto v0.59.0
-+ golang.org/x/net v0.62.0
++ golang.org/x/crypto v0.60.0
++ golang.org/x/net v0.64.0
 + golang.org/x/sync v0.25.0
 + golang.org/x/sys v0.50.0
 + golang.org/x/telemetry v0.0.0-20261009151841-97e8ea77aa2a
@@ -255,7 +255,7 @@ make ci-build BUILD_DIR=dist
 out=dist/linux/amd64
 "$out/vault-secrets-operator" --version > /tmp/version
 grep -q 'GitVersion:"1.6.2", GitCommit:"ade4f948881d5d14822f56b44e2de0d6ea8217a6"' /tmp/version
-grep -q 'GoVersion:"go1.27.4", Compiler:"gc", Platform:"linux/amd64"' /tmp/version
+grep -q 'GoVersion:"go1.27.5", Compiler:"gc", Platform:"linux/amd64"' /tmp/version
 test "$(readlink "$out/scripts/upgrade-crds")" = ../vault-secrets-operator
 ( cd chart/crds && sha256sum * ) > /tmp/crds-src
 ( cd "$out/scripts/crds" && sha256sum * ) | diff /tmp/crds-src -
@@ -270,11 +270,11 @@ COPY --from=build /src/LICENSE /usr/share/doc/vault-secrets-operator/LICENSE.txt
 COPY --from=build /src/LICENSE /usr/share/licenses/vault-secrets-operator/LICENSE
 ENV BIN_NAME=vault-secrets-operator
 LABEL org.opencontainers.image.source="https://github.com/ppippi-dev/docker-images-for-cve" \
-      org.opencontainers.image.version="1.6.2-oss-r1" \
+      org.opencontainers.image.version="1.6.2-oss-r2" \
       org.opencontainers.image.licenses="BUSL-1.1" \
       org.opencontainers.image.base.name="gcr.io/distroless/static-debian13:nonroot" \
       org.opencontainers.image.base.digest="sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5" \
-      org.opencontainers.image.description="Vault Secrets Operator 1.6.2 rebuilt from tag v1.6.2 (commit ade4f948881d5d14822f56b44e2de0d6ea8217a6) with Go 1.27.4 and raised Go module versions on a newer distroless base; not the upstream release binary; BUSL-1.1; requires a fresh vulnerability scan before use"
+      org.opencontainers.image.description="Vault Secrets Operator 1.6.2 rebuilt from tag v1.6.2 (commit ade4f948881d5d14822f56b44e2de0d6ea8217a6) with Go 1.27.5 and raised Go module versions on a newer distroless base; not the upstream release binary; BUSL-1.1; requires a fresh vulnerability scan before use"
 WORKDIR /
 USER 65532:65532
 ENTRYPOINT ["/vault-secrets-operator"]
