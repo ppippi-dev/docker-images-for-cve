@@ -4,7 +4,7 @@
 # Rebuild of the kube-rbac-proxy image quay.io/brancz/kube-rbac-proxy:v0.23.1
 # (linux/amd64). /usr/local/bin/kube-rbac-proxy is built here from the public
 # v0.23.1 tag of https://github.com/brancz/kube-rbac-proxy (commit
-# 0766d1dbaf0c2c777887b4ccc3ecaef06e8938b3, checked below) with Go 1.27.4 and
+# 0766d1dbaf0c2c777887b4ccc3ecaef06e8938b3, checked below) with Go 1.27.5 and
 # the raised Go module versions listed under CHANGES. No program source file is
 # edited; only go.mod and go.sum change. It is not the upstream release binary.
 # The image contains components under several licenses:
@@ -44,9 +44,9 @@
 #   No runtime/compiler exceptions: every component must satisfy CVSS v3 = 0.
 #   Any v3 score > 0, unknown/malformed assessment, or scanner error blocks.
 # - Preserve upstream license notices; an image contains multiple licenses.
-# - image.version is <upstream>-<variant>-rN (0.23.1-oss-r1). Main
+# - image.version is <upstream>-<variant>-rN (0.23.1-oss-r2). Main
 #   publishes each image.version once as v<image.version>; a published version
-#   tag is never re-pointed. Raise rN (-r1 -> -r2) to publish a rebuild of the
+#   tag is never re-pointed. Raise rN (-r2 -> -r3) to publish a rebuild of the
 #   same upstream image; start again at -r1 for a new upstream tag.
 #
 # SCAN SCOPE
@@ -59,17 +59,17 @@
 #
 # CHANGES AGAINST THE UPSTREAM IMAGE, and nothing else
 # - /usr/local/bin/kube-rbac-proxy is rebuilt from the v0.23.1 tag with Go
-#   1.27.4 (upstream: Go 1.27.3) and the same build flags as the upstream
+#   1.27.5 (upstream: Go 1.27.3) and the same build flags as the upstream
 #   Makefile (CGO_ENABLED=0, -s -w, the same version stamps), so --version
 #   reports v0.23.1. go.mod requirements raised (from -> to):
-#     golang.org/x/net                v0.61.0 -> v0.62.0
-#     golang.org/x/crypto             v0.58.0 -> v0.59.0
+#     golang.org/x/net                v0.61.0 -> v0.64.0
 #     go.opentelemetry.io/otel/sdk    v1.45.0 -> v1.47.0
 #     go.opentelemetry.io/otel/trace  v1.45.0 -> v1.47.0
 #   and, forced by the module graph:
 #     go.opentelemetry.io/otel        v1.45.0 -> v1.47.0
 #     go.opentelemetry.io/otel/metric v1.45.0 -> v1.47.0
 #     go.opentelemetry.io/otel/log    (none)  -> v1.47.0
+#     golang.org/x/crypto             v0.58.0 -> v0.60.0
 #     go.yaml.in/yaml/v3              v3.0.4  -> v3.0.5
 #     golang.org/x/sync               v0.24.0 -> v0.25.0
 #     golang.org/x/sys                v0.49.0 -> v0.50.0
@@ -88,14 +88,14 @@
 #   8080) equals upstream; the labels below are added (upstream has none).
 # The build fails unless the source is the tag commit, only go.mod and go.sum
 # change, the go.mod requirements change exactly as listed and the binary
-# reports v0.23.1 built with go1.27.4.
+# reports v0.23.1 built with go1.27.5.
 #
 # Build (linux/amd64 only; no local build context is sent):
-#   docker build --platform linux/amd64 -t kube-rbac-proxy-cve:0.23.1-oss-r1 - < kube-rbac-proxy/Dockerfile
+#   docker build --platform linux/amd64 -t kube-rbac-proxy-cve:0.23.1-oss-r2 - < kube-rbac-proxy/Dockerfile
 # Supplementary public scan (run outside this repository):
 #   trivy image --scanners vuln --pkg-types os,library --ignorefile '' --ignore-unfixed=false \
 #     --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1 \
-#     kube-rbac-proxy-cve:0.23.1-oss-r1
+#     kube-rbac-proxy-cve:0.23.1-oss-r2
 # CI also checks the version and help output as uid 65532 on a read-only root
 # and starts the proxy without a cluster (a kubeconfig pointing to a closed
 # local port): HTTP on 8080, HTTPS with a self-signed certificate and /healthz
@@ -107,12 +107,13 @@
 #
 # Baseline: upstream v0.23.1, platform manifest
 #   sha256:bb7c6fbfbb00cc2892e97fd102b8f01eb19eef09ce216385a7cf68ea7a9e7fac
-#   (Trivy 0.76.2, DB 2026-11-29): 6 findings, all in the Go binary and all with
-#   a fixed version: 2 in golang.org/x/net v0.61.0 (fixed in 0.62.0), 1 each in
-#   go.opentelemetry.io/otel/sdk and otel/trace v1.45.0 (fixed in 1.47.0), 1 in
-#   golang.org/x/crypto v0.58.0 (fixed in 0.58.1-0.20261009181718-2f1f834330b2;
-#   v0.59.0 is the first release after it) and 1 in stdlib 1.27.3 (fixed in
-#   1.27.4). The Debian packages have none. v0.23.1 is the newest release.
+#   (Trivy 0.76.2, DB 2026-12-10): 14 findings, all in the Go binary and all
+#   with a fixed version: 4 in golang.org/x/net v0.61.0 (2 fixed in 0.62.0, 2
+#   in 0.64.0), 1 each in go.opentelemetry.io/otel/sdk and otel/trace v1.45.0
+#   (fixed in 1.47.0), 1 in golang.org/x/crypto v0.58.0 (fixed in
+#   0.58.1-0.20261009181718-2f1f834330b2; v0.59.0 is the first release after
+#   it) and 7 in stdlib 1.27.3 (1 fixed in 1.27.4, 6 in 1.27.5). The Debian
+#   packages have none. v0.23.1 is the newest release.
 #
 # UPKEEP (a new upstream tag, a new Go or base release, or a new finding)
 # 1. Upstream: find the newest release tag of brancz/kube-rbac-proxy and the
@@ -134,13 +135,13 @@
 #    rN), rebuild from an empty context, scan, and open a pull request: CI runs
 #    the same build, checks and scan without publishing.
 
-FROM public.ecr.aws/docker/library/golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS build
+FROM public.ecr.aws/docker/library/golang:1.27.5@sha256:136941523eae697a27517a6ecc060bdb3638096779dc6159a0760eb4f784a0cd AS build
 ARG TARGETARCH
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64
 RUN <<'SH'
 set -eu
 test "$TARGETARCH" = amd64
-test "$(go env GOVERSION)" = go1.27.4
+test "$(go env GOVERSION)" = go1.27.5
 git clone --quiet --depth 1 --branch v0.23.1 https://github.com/brancz/kube-rbac-proxy /src
 cd /src
 test "$(git rev-parse HEAD)" = 0766d1dbaf0c2c777887b4ccc3ecaef06e8938b3
@@ -154,8 +155,7 @@ requires > /tmp/require-before
 grep -E '^(go|toolchain|replace) ' go.mod > /tmp/directives-before || true
 
 go get \
-  golang.org/x/net@v0.62.0 \
-  golang.org/x/crypto@v0.59.0 \
+  golang.org/x/net@v0.64.0 \
   go.opentelemetry.io/otel/sdk@v1.47.0 \
   go.opentelemetry.io/otel/trace@v1.47.0
 go mod tidy
@@ -184,8 +184,8 @@ cat > /tmp/require-expected <<'EOF'
 + go.opentelemetry.io/otel/sdk v1.47.0
 + go.opentelemetry.io/otel/trace v1.47.0
 + go.yaml.in/yaml/v3 v3.0.5
-+ golang.org/x/crypto v0.59.0
-+ golang.org/x/net v0.62.0
++ golang.org/x/crypto v0.60.0
++ golang.org/x/net v0.64.0
 + golang.org/x/sync v0.25.0
 + golang.org/x/sys v0.50.0
 + golang.org/x/term v0.48.0
@@ -199,7 +199,7 @@ go build --installsuffix cgo -gcflags="" \
   -ldflags=" -s -w -X k8s.io/component-base/version.gitVersion=v0.23.1 -X k8s.io/component-base/version.gitCommit=$(git rev-parse HEAD) -X k8s.io/component-base/version/verflag.programName=kube-rbac-proxy" \
   -o /out/kube-rbac-proxy github.com/brancz/kube-rbac-proxy/cmd/kube-rbac-proxy
 test "$(/out/kube-rbac-proxy --version)" = "kube-rbac-proxy v0.23.1"
-test "$(go version /out/kube-rbac-proxy)" = "/out/kube-rbac-proxy: go1.27.4"
+test "$(go version /out/kube-rbac-proxy)" = "/out/kube-rbac-proxy: go1.27.5"
 go version -m /out/kube-rbac-proxy | grep -E '^\s(mod|build)\s'
 rm -rf /tmp/require-* /tmp/directives-before
 SH
@@ -208,10 +208,10 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 COPY --from=build --chmod=0755 /out/kube-rbac-proxy /usr/local/bin/kube-rbac-proxy
 COPY --from=build --chmod=0644 /src/LICENSE /usr/share/licenses/kube-rbac-proxy/LICENSE
 LABEL org.opencontainers.image.source="https://github.com/ppippi-dev/docker-images-for-cve" \
-      org.opencontainers.image.version="0.23.1-oss-r1" \
+      org.opencontainers.image.version="0.23.1-oss-r2" \
       org.opencontainers.image.base.name="gcr.io/distroless/static-debian13:nonroot" \
       org.opencontainers.image.base.digest="sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5" \
-      org.opencontainers.image.description="kube-rbac-proxy v0.23.1 rebuilt from the upstream tag with Go 1.27.4 and raised Go module versions on distroless static; requires a fresh vulnerability scan before use"
+      org.opencontainers.image.description="kube-rbac-proxy v0.23.1 rebuilt from the upstream tag with Go 1.27.5 and raised Go module versions on distroless static; requires a fresh vulnerability scan before use"
 EXPOSE 8080
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/kube-rbac-proxy"]
