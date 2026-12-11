@@ -459,7 +459,7 @@ jobs:
               grep -q "bind() to 0.0.0.0:80 failed (13: Permission denied)" /tmp/err'
           echo 'PASS controller version, libexpat 2.11.0, capabilities, nginx -t and port 80 as uid 101 on a read-only root'
       - &tempo_runtime
-        name: Verify Tempo as uid 10001 on a read-only root without network (version, local storage, /ready)
+        name: Verify Tempo as uid 10001 on a read-only root without network (version, local storage, /ready, one OTLP span)
         if: matrix.oss == 'tempo'
         timeout-minutes: 10
         shell: bash
@@ -480,8 +480,8 @@ jobs:
           ro=(--read-only --cap-drop ALL --security-opt no-new-privileges --network none)
           version="$(docker run --rm "${ro[@]}" "$LOCAL_IMAGE" --version)"
           echo "$version"
-          grep -qx 'tempo, version v3.1.1 (branch: HEAD, revision: 9db7df79d)' <<<"$version"
-          grep -qE '^ +go version: +go1\.27\.4$' <<<"$version"
+          grep -qx 'tempo, version v3.1.2 (branch: HEAD, revision: 91520114b)' <<<"$version"
+          grep -qE '^ +go version: +go1\.27\.5$' <<<"$version"
           grep -qE '^ +platform: +linux/amd64$' <<<"$version"
           # Image files: users, data directory, CA bundle, zoneinfo, license and source notices.
           rootfs="$RUNNER_TEMP/tempo-rootfs"
@@ -502,9 +502,14 @@ jobs:
           grep -q 'GNU AFFERO GENERAL PUBLIC LICENSE' "$licenses/LICENSE"
           grep -q 'Apache License' "$licenses/LICENSE_APACHE2"
           grep -q 'AGPL-3.0-only' "$licenses/LICENSING.md"
-          grep -q 'commit 9db7df79d2af105a90d96484e6403e1fda0d011e' "$licenses/SOURCE"
-          grep -qxF "$(printf '\tgo.opentelemetry.io/otel/sdk v1.47.0')" "$licenses/go.mod"
-          grep -q '^github.com/go-jose/go-jose/v4 v4.1.6 ' "$licenses/go.sum"
+          grep -q 'commit 91520114b4bf77bb168c53c2e9f02ec4f3462035' "$licenses/SOURCE"
+          grep -qxF "$(printf '\tgolang.org/x/net v0.64.0')" "$licenses/go.mod"
+          grep -q '^golang.org/x/crypto v0.60.0 ' "$licenses/go.sum"
+          grep -qxF "$(printf '\tgo.opentelemetry.io/collector/config/confighttp v1.71.0')" "$licenses/go.mod"
+          grep -q 'commit dfe21cec83d249c8e3244446e1a5678df9eecfc2' "$licenses/SOURCE"
+          test "$(grep -c '^diff --git ' "$licenses/source.diff")" = 1
+          grep -qx '+++ b/modules/distributor/receiver/shim.go' "$licenses/source.diff"
+          grep -qxF "$(printf '+\t\t\tzipkinRecvCfg.ServerConfig.IncludeMetadata = true')" "$licenses/source.diff"
           rm -rf "$rootfs" "$rootfs.tar" "$rootfs.list"
           echo 'PASS image files'
           # A minimal single-binary configuration with local storage, written during the run.
@@ -553,8 +558,32 @@ jobs:
           buildinfo="$(docker run --rm --network container:ci-tempo --entrypoint /busybox/wget "$probe" \
             -q -T 2 -O - http://127.0.0.1:3200/api/status/buildinfo)"
           echo "$buildinfo"
-          grep -q '"version":"v3.1.1"' <<<"$buildinfo" || { docker logs ci-tempo; exit 1; }
-          echo 'PASS config, --version and /ready as uid 10001 on a read-only root without network'
+          grep -q '"version":"v3.1.2"' <<<"$buildinfo" || { docker logs ci-tempo; exit 1; }
+          # One OTLP/HTTP span through the distributor's receivers, read back by its trace ID.
+          trace="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+          span="$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')"
+          start="$(date +%s)000000000"
+          payload='{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"ci"}}]},'
+          payload+='"scopeSpans":[{"spans":[{"traceId":"'"$trace"'","spanId":"'"$span"'","name":"ci-span","kind":1,'
+          payload+='"startTimeUnixNano":"'"$start"'","endTimeUnixNano":"'"$start"'"}]}]}]}'
+          docker run --rm --network container:ci-tempo --entrypoint /busybox/wget "$probe" -q -T 5 -O /dev/null \
+            --header 'Content-Type: application/json' --post-data "$payload" http://127.0.0.1:4318/v1/traces
+          found=
+          for attempt in $(seq 1 30); do
+            if got="$(docker run --rm --network container:ci-tempo --entrypoint /busybox/wget "$probe" \
+                 -q -T 2 -O - "http://127.0.0.1:3200/api/v2/traces/$trace" 2>/dev/null)" &&
+               grep -q '"name":"ci-span"' <<<"$got"; then
+              found=1
+              break
+            fi
+            sleep 2
+          done
+          if [ -z "$found" ]; then
+            docker logs ci-tempo
+            echo '::error::Tempo did not return the span it received'
+            exit 1
+          fi
+          echo 'PASS config, --version, /ready and one OTLP span as uid 10001 on a read-only root without network'
       - &aws_sigv4_proxy_runtime
         name: Verify AWS SigV4 Proxy help on a read-only root and a signed request with dummy credentials (no network)
         if: matrix.oss == 'aws-sigv4-proxy'
