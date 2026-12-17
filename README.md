@@ -66,6 +66,8 @@ recipe's checks, scans it with Trivy and publishes it to
 | `k8s-device-plugin` | `nvcr.io/nvidia/k8s-device-plugin:v0.20.2` | Rebuilds the four binaries from the v0.20.2 tag with Go 1.27.5 and golang.org/x/net raised to 0.64.0 (and what it requires) on Amazon Linux 2023 minimal with util-linux-core; busybox and the NVIDIA distroless base are not used. |
 | `mariadb` | `mariadb:12.3.4-ubi10` | Replaces gosu with a shell stand-in on util-linux nsenter; RPMs, MariaDB files and configuration unchanged. |
 | `grafana` | Grafana OSS 13.4.0 (`docker.io/grafana/grafana:13.4.0`) | Assembles the release tarball (pinned by SHA-256) on the Alpine 3.24.4 base as upstream does, with Alpine OpenSSL, zlib and busybox upgraded; rebuilds `grafana` from the v13.4.0 tag and the backends of all 15 bundled data source plugins from their tags with Go 1.27.5 and raised golang.org/x/net, x/crypto and OpenTelemetry modules; the rebuilt plugins lose their Grafana signature and are allowed as unsigned through `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS`; the tempo plugin is kept without its backend (its data source proxy works, Grafana-side Tempo queries do not); frontend and configuration unchanged. |
+| `node-vite` | Library image: Vite 8.3.8 build tools on Node.js 24 (no upstream image) | Node.js 24 from Amazon Linux 2023 minimal and the runtime npm packages of a lock embedded in the recipe, installed with `npm ci --omit=dev` in `/web/node_modules`; npm is removed and the SHA-256 sums of the lock files are in `/opt/deps/lock.sha256`. |
+| `python-fastapi` | Library image: FastAPI 0.136.3 on Python 3.12 (no upstream image) | Python 3.12 from Amazon Linux 2023 minimal and a virtual environment `/opt/venv` with the 31 PyPI wheels of a pin list embedded in the recipe, installed with `--no-deps --only-binary :all:`; pip is removed and the SHA-256 sum of the list is in `/opt/deps/lock.sha256`; the license texts of the native libraries that the wheels bundle without them are added under `/usr/share/licenses/python-fastapi-bundled/`. |
 
 A rebuilt binary is not the upstream release binary: it comes from the same
 tag with the dependency versions and backported upstream changes the recipe
@@ -76,6 +78,22 @@ its use, including the limit on production use, is governed by that license
 `grafana` are AGPL-3.0: whoever redistributes the image, or runs it for users
 over a network, takes on that license's source obligations (see the recipe
 header).
+
+`node-vite` and `python-fastapi` are library images, not rebuilds of an
+upstream image. Each is named by what it contains and holds only
+third-party packages from a lock embedded in its recipe, no application
+source. A build on such an image needs no package download: it copies its
+own lock files, checks them with `sha256sum -c /opt/deps/lock.sha256` and
+adds only its own sources. Their contents include LGPL-3.0 (psycopg) and
+MPL-2.0 (certifi, lightningcss) components; see the recipe headers.
+
+In these images the license texts are the files each package ships (in
+`/web/node_modules/<package>/` or in the `.dist-info` folders under
+`/opt/venv`) and the OS package texts in `/usr/share/licenses`.
+`python-fastapi` also adds, under
+`/usr/share/licenses/python-fastapi-bundled/`, the texts of the native
+libraries that its wheels bundle without them. Each recipe header lists the
+upstream source of its components in a Sources block.
 
 A recipe whose fresh scan fails is not republished and nothing is deleted; its
 published version stays as it was until the recipe is updated (see Upkeep).

@@ -1078,6 +1078,99 @@ jobs:
           api '/api/plugins?type=panel' > "$RUNNER_TEMP/panels.json"
           jq -e '.[] | select(.id == "canvas" and .signature == "valid")' "$RUNNER_TEMP/panels.json" >/dev/null
           echo 'PASS /api/health database ok, no plugin errors, prometheus and the other 13 backends running, tempo proxy without backend'
+      - &node_vite_runtime
+        name: Verify node-vite build tools on a read-only root without network (vite, tsc, no npm, lock sums)
+        if: matrix.oss == 'node-vite'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::node-vite check failed at line $LINENO: $BASH_COMMAND"' ERR
+          test "$(docker image inspect --format '{{.Config.WorkingDir}}' "$LOCAL_IMAGE")" = /web
+          ro=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges)
+          docker run "${ro[@]}" "$LOCAL_IMAGE" node_modules/.bin/vite --version > "$RUNNER_TEMP/vite-version"
+          grep -q '^vite/8\.3\.8 linux-x64 node-v24\.' "$RUNNER_TEMP/vite-version"
+          test "$(docker run "${ro[@]}" "$LOCAL_IMAGE" node_modules/.bin/tsc --version)" = 'Version 6.0.3'
+          # npm was used for the install only; the lock sums are the two files in /web;
+          # the build leaves nothing in /tmp.
+          docker run "${ro[@]}" -i "$LOCAL_IMAGE" bash -s <<'SH'
+          set -euo pipefail
+          if command -v npm || command -v npx || rpm -q nodejs24-npm; then exit 1; fi
+          test ! -e /usr/lib/nodejs24/lib/node_modules/npm
+          test "$(wc -l < /opt/deps/lock.sha256)" = 2
+          test "$(awk '$1 ~ /^[0-9a-f]{64}$/ { print $2 }' /opt/deps/lock.sha256 | tr '\n' ' ')" = 'package.json package-lock.json '
+          test ! -e /web/package.json && test ! -e /web/package-lock.json
+          test -z "$(ls -A /tmp)"
+          echo PASS no npm, two lock sums, empty /tmp
+          SH
+          echo 'PASS vite 8.3.8 and tsc 6.0.3 on a read-only root without network'
+      - &python_fastapi_runtime
+        name: Verify python-fastapi imports as uid 65534 on a read-only root without network (no pip in the venv, bundled license texts)
+        if: matrix.oss == 'python-fastapi'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::python-fastapi check failed at line $LINENO: $BASH_COMMAND"' ERR
+          test "$(docker image inspect --format '{{.Config.WorkingDir}}' "$LOCAL_IMAGE")" = /opt/deps
+          test "$(docker image inspect --format '{{json .Config.Env}}' "$LOCAL_IMAGE")" = '["PATH=/opt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","LANG=C.UTF-8"]'
+          docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --user 65534:65534 "$LOCAL_IMAGE" python -I - <<'PY'
+          import importlib.metadata as metadata, importlib.util, os, re, shutil, socket, sys
+          assert sys.prefix == '/opt/venv' and sys.version_info[:2] == (3, 12)
+          import anyio, boto3, botocore, certifi, dateutil, fastapi, httpx, jwt, psycopg, psycopg_pool
+          import pydantic, pydantic_core, pymysql, re2, redis, regex, s3transfer, starlette, uvicorn
+          from psycopg import pq
+          assert pq.__impl__ == 'binary', pq.__impl__
+          assert metadata.version('fastapi') == '0.136.3'
+          assert len({d.metadata['Name'] for d in metadata.distributions()}) == 31
+          assert importlib.util.find_spec('pip') is None
+          assert not [name for name in os.listdir('/opt/venv/bin') if name.startswith('pip')]
+          assert not any(shutil.which(tool) for tool in ('pip', 'pip3', 'pip3.12'))
+          # Unknown names fail as socket.gaierror (hosts: files dns).
+          try:
+              socket.getaddrinfo('unknown-host.invalid', 80)
+          except socket.gaierror:
+              pass
+          else:
+              raise AssertionError('unknown-host.invalid resolved')
+          lines = open('/opt/deps/lock.sha256').read().splitlines()
+          assert len(lines) == 1 and re.fullmatch(r'[0-9a-f]{64}  constraints\.txt', lines[0]), lines
+          print('PASS imports, psycopg binary libpq, 31 distributions, no pip, gaierror, lock sum')
+          PY
+          # License texts of bundled native code (see the recipe header); nothing in /tmp.
+          docker run --rm -i --network none --read-only --user 65534:65534 "$LOCAL_IMAGE" bash -s <<'SH'
+          set -euo pipefail
+          cd /usr/share/licenses/python-fastapi-bundled
+          test "$(ls -1 | tr '\n' ' ')" = 'README abseil-cpp cyrus-sasl e2fsprogs keyutils krb5 libxcrypt openldap openssl postgresql pybind11 '
+          while read -r file marker; do
+            test -s "$file"
+            grep -q -- "$marker" "$file"
+          done <<'LIST'
+          postgresql/COPYRIGHT PostgreSQL Database Management System
+          openssl/LICENSE.txt Apache License
+          krb5/NOTICE Massachusetts Institute of Technology
+          openldap/LICENSE The OpenLDAP Public License
+          openldap/COPYRIGHT The OpenLDAP Foundation
+          cyrus-sasl/COPYING Carnegie Mellon University
+          keyutils/LICENCE.LGPL GNU LESSER GENERAL PUBLIC LICENSE
+          libxcrypt/COPYING.LIB GNU LESSER GENERAL PUBLIC LICENSE
+          libxcrypt/LICENSING libxcrypt
+          e2fsprogs/COPYING lib/et and lib/ss
+          e2fsprogs/lib-et-license-headers Student Information Processing Board
+          abseil-cpp/LICENSE Apache License
+          pybind11/LICENSE Wenzel Jakob
+          LIST
+          test "$(grep -c '^==> lib/et/' e2fsprogs/lib-et-license-headers)" = 5
+          for lib in libpq libcrypto libssl libgssapi_krb5 libk5crypto libkrb5 libkrb5support liblber libldap \
+                     libsasl2 libkeyutils libcrypt libcom_err; do
+            ls /opt/venv/lib/python3.12/site-packages/psycopg_binary.libs/"$lib"-* >/dev/null
+            grep -q "$lib" README
+          done
+          test "$(ls /opt/venv/lib/python3.12/site-packages/psycopg_binary.libs | wc -l)" = 14
+          test -z "$(ls -A /tmp)"
+          echo PASS bundled license texts, empty /tmp
+          SH
       - &scanner
         name: Install checksum-pinned Trivy 0.76.1
         shell: bash
@@ -1326,6 +1419,8 @@ jobs:
       - *k8s_device_plugin_runtime
       - *mariadb_runtime
       - *grafana_runtime
+      - *node_vite_runtime
+      - *python_fastapi_runtime
       - *scanner
       - *scan
       - *identity
