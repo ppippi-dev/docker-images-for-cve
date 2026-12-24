@@ -109,7 +109,7 @@
 #   from the Amazon Linux 2023 source repository (amazonlinux-source), one
 #   package per call, with the base image below:
 #     docker run --rm -w /tmp <base image below> \
-#       dnf download --source --releasever=2023.12.20261210 <name>-<version>-<release>
+#       dnf download --source --releasever=2023.12.20261219 <name>-<version>-<release>
 #
 # PUBLIC REPOSITORY RULES
 # - Track README.md, <open-source-name>/Dockerfile and reviewed build workflows only.
@@ -127,7 +127,7 @@
 #   No runtime/compiler exceptions: every component must satisfy CVSS v3 = 0.
 #   Any v3 score > 0, unknown/malformed assessment, or scanner error blocks.
 # - Preserve upstream license notices; an image contains multiple licenses.
-# - image.version is <fastapi>-py<python>-al2023-rN (0.136.3-py3.12-al2023-r1).
+# - image.version is <fastapi>-py<python>-al2023-rN (0.136.3-py3.12-al2023-r2).
 #   Main publishes each image.version once as v<image.version>; a published
 #   version tag is never re-pointed. Raise rN (-r1 -> -r2) to publish a rebuild
 #   with the same FastAPI version (another pin list or base release); start
@@ -175,16 +175,16 @@
 # the venv.
 #
 # Build (linux/amd64 only; no local build context is sent):
-#   docker build --platform linux/amd64 -t python-fastapi-cve:0.136.3-py3.12-al2023-r1 - < python-fastapi/Dockerfile
+#   docker build --platform linux/amd64 -t python-fastapi-cve:0.136.3-py3.12-al2023-r2 - < python-fastapi/Dockerfile
 # Supplementary public scan (run outside this repository):
 #   trivy image --scanners vuln --pkg-types os,library --ignorefile '' \
 #     --ignore-unfixed=false --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
-#     --exit-code 1 python-fastapi-cve:0.136.3-py3.12-al2023-r1
+#     --exit-code 1 python-fastapi-cve:0.136.3-py3.12-al2023-r2
 # CI also imports the main packages without network as uid 65534, checks that
 # pip is absent from the venv, that the bundled license texts are present and
 # that /tmp is empty.
 #
-# This recipe (-r1), Trivy 0.76.2, DB 2026-12-17: 0 findings (95 RPMs, 31
+# This recipe (-r2), Trivy 0.76.2, DB 2026-12-21: 0 findings (95 RPMs, 31
 #   Python packages).
 #
 # UPKEEP (a new pin list, a new base release, or a new finding)
@@ -207,7 +207,7 @@
 
 # The dated tag only documents the digest; AL2023 repositories are locked to
 # this image's release, so the pinned RPMs below resolve identically.
-FROM public.ecr.aws/amazonlinux/amazonlinux:2023.12.20261210.0-minimal@sha256:8593714071eb75a20fc307c831d4330a4270ebb3b6a9eb0f0f3d0b4ed4f51166 AS os
+FROM public.ecr.aws/amazonlinux/amazonlinux:2023.12.20261219.0-minimal@sha256:115cd96018a95d1e173735e9f947986b0fe2bd6015e4e3f6e9dea9130f303c65 AS os
 
 # The pin list, byte for byte. It is mounted into the install step and never
 # stored in a layer of the image; only its SHA-256 sum is kept.
@@ -326,7 +326,7 @@ ARG TARGETARCH
 RUN <<'SH'
 set -eu
 test "$TARGETARCH" = amd64
-dnf -y --releasever=2023.12.20261210 --setopt=install_weak_deps=0 install \
+dnf -y --releasever=2023.12.20261219 --setopt=install_weak_deps=0 install \
     python3.12-3.12.16-2.amzn2023.0.2
 rpm -q python3.12-3.12.16-2.amzn2023.0.2
 dnf clean all
@@ -382,7 +382,7 @@ SH
 COPY --from=bundled-licenses /out/ /usr/share/licenses/python-fastapi-bundled/
 
 LABEL org.opencontainers.image.source="https://github.com/ppippi-dev/docker-images-for-cve" \
-      org.opencontainers.image.version="0.136.3-py3.12-al2023-r1" \
-      org.opencontainers.image.base.name="public.ecr.aws/amazonlinux/amazonlinux:2023.12.20261210.0-minimal" \
-      org.opencontainers.image.base.digest="sha256:8593714071eb75a20fc307c831d4330a4270ebb3b6a9eb0f0f3d0b4ed4f51166" \
+      org.opencontainers.image.version="0.136.3-py3.12-al2023-r2" \
+      org.opencontainers.image.base.name="public.ecr.aws/amazonlinux/amazonlinux:2023.12.20261219.0-minimal" \
+      org.opencontainers.image.base.digest="sha256:115cd96018a95d1e173735e9f947986b0fe2bd6015e4e3f6e9dea9130f303c65" \
       org.opencontainers.image.description="Library-only base image: Python 3.12 from Amazon Linux 2023 minimal with a virtual environment in /opt/venv of 31 pinned PyPI wheels (FastAPI 0.136.3 and the packages listed in the image header), without pip; requires a fresh vulnerability scan before use"
