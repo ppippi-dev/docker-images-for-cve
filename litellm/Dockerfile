@@ -237,14 +237,14 @@ ADD --checksum=sha256:51b3dea44f63338b84b9c97b3d793826a8397309068cf9379a423216ab
 # was built from. Collect them from the packages of the UI's own lock file; no
 # package leaves this stage, only the text file.
 FROM node:24.19-alpine3.24@sha256:d32cdf619f63fe0471182d08996dd516c6275bb5fd31ae06e55a570bd9e1ad43 AS ui-notices
-ADD --checksum=sha256:4efa560148a0dde39f57649ca68ac662f09b4e7c0bb2cba6c43669781114bf18 \
-    https://codeload.github.com/BerriAI/litellm/tar.gz/92f40556109b96aba18581d0737c48c4f94c9c3a /tmp/litellm.tar.gz
+# By commit, not as an archive: GitHub generates archives on request and does not
+# keep their bytes stable.
+ADD https://github.com/BerriAI/litellm.git#92f40556109b96aba18581d0737c48c4f94c9c3a:ui/litellm-dashboard /tmp/ui
 RUN <<'SH'
 set -eu
-top=litellm-92f40556109b96aba18581d0737c48c4f94c9c3a/ui/litellm-dashboard
-mkdir -p /src /out
-tar -xzf /tmp/litellm.tar.gz -C /src --strip-components=3 \
-    "$top/package.json" "$top/package-lock.json" "$top/vendor" "$top/src/components/chat/moyai"
+mkdir -p /src/src/components/chat /out
+cp -R /tmp/ui/package.json /tmp/ui/package-lock.json /tmp/ui/vendor /src/
+cp -R /tmp/ui/src/components/chat/moyai /src/src/components/chat/
 cd /src
 npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 cat > /tmp/notices.cjs <<'JS'
