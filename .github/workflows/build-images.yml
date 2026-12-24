@@ -392,7 +392,7 @@ jobs:
           # NET_BIND_SERVICE, no new privileges), with a read-only root. With no capability at all, exec of
           # the file-capability binaries fails with EPERM.
           ro=(--user 101 --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges --network none)
-          docker run --rm "${ro[@]}" "$LOCAL_IMAGE" -version | grep -E '^NGINX Ingress Controller Version=5\.8\.1 .*Arch=linux/amd64'
+          docker run --rm "${ro[@]}" "$LOCAL_IMAGE" -version | grep -E '^NGINX Ingress Controller Version=5\.8\.2 .*Arch=linux/amd64'
           docker run --rm "${ro[@]}" --entrypoint sh "$LOCAL_IMAGE" -c '
             set -eu
             test "$(id -u):$(id -g)" = 101:101
@@ -402,7 +402,7 @@ jobs:
             test "$(getcap /nginx-ingress)" = "/nginx-ingress cap_net_bind_service=ep"
             test "$(getcap /usr/sbin/nginx)" = "/usr/sbin/nginx cap_net_bind_service=eip"
             test "$(getcap /usr/sbin/nginx-debug)" = "/usr/sbin/nginx-debug cap_net_bind_service=eip"
-            nginx -V 2>&1 | grep -qx "nginx version: nginx/1.31.10"
+            nginx -V 2>&1 | grep -qx "nginx version: nginx/1.31.11"
             test -s /usr/share/licenses/nginx-ingress/LICENSE
             test -s /usr/share/licenses/nginx/COPYRIGHT
             for f in /nginx.tmpl /nginx.ingress.tmpl /nginx.virtualserver.tmpl /nginx.transportserver.tmpl /etc/nginx/njs/apikey_auth.js; do
@@ -1171,6 +1171,270 @@ jobs:
           test -z "$(ls -A /tmp)"
           echo PASS bundled license texts, empty /tmp
           SH
+      - &apisix_runtime
+        name: Verify apisix as uid 636 without network (standalone routes, a plugin answer, a proxied request, bundled license texts)
+        if: matrix.oss == 'apisix'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::apisix check failed at line $LINENO: $BASH_COMMAND"' ERR
+          test "$(docker image inspect --format '{{.Config.User}} {{.Config.WorkingDir}} {{.Config.StopSignal}}' "$LOCAL_IMAGE")" = 'apisix /usr/local/apisix SIGQUIT'
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' "$LOCAL_IMAGE")" = '["/docker-entrypoint.sh"] ["docker-start"]'
+          # Versions the recipe header names, the user, and license texts the official image does not ship.
+          docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint bash "$LOCAL_IMAGE" -s <<'SH'
+          set -euo pipefail
+          test "$(id -u):$(id -g)" = 636:636
+          test "$(apisix version | tail -1)" = 3.21.0
+          build="$(openresty -V 2>&1)"
+          grep -q '^nginx version: openresty/1\.31\.9\.1$' <<<"$build"
+          grep -q '^built with OpenSSL 3\.5\.9 ' <<<"$build"
+          cd /usr/share/licenses/apisix-bundled
+          test "$(ls -1 | wc -l)" = 34
+          while read -r file marker; do
+            test -s "$file"
+            grep -q -- "$marker" "$file"
+          done <<'LIST'
+          apisix/LICENSE Apache License
+          apisix/NOTICE Apache APISIX
+          openssl/LICENSE.txt Apache License
+          pcre/LICENCE PCRE LICENCE
+          zlib/LICENSE Jean-loup Gailly
+          openresty/LuaJIT-2.1-20261023/COPYRIGHT Mike Pall
+          openresty/nginx-1.31.8/LICENSE Igor Sysoev
+          lrandom/random.c-license-header Makoto Matsumoto
+          LIST
+          echo 'PASS versions, uid 636, license texts'
+          SH
+          smoke_dir="$(mktemp -d "$RUNNER_TEMP/apisix-smoke.XXXXXX")"
+          # Standalone data plane: routes come from apisix.yaml, no etcd, no Admin API.
+          cat > "$smoke_dir/config.yaml" <<'YAML'
+          deployment:
+            role: data_plane
+            role_data_plane:
+              config_provider: yaml
+          apisix:
+            node_listen: 9080
+            enable_admin: false
+          YAML
+          # /backend is answered by the mocking plugin; /proxy reaches it over a real
+          # upstream connection. APISIX reads apisix.yaml up to its #END line.
+          cat > "$smoke_dir/apisix.yaml" <<'YAML'
+          routes:
+            - id: backend
+              uri: /backend
+              plugins:
+                mocking:
+                  content_type: text/plain
+                  response_status: 200
+                  response_example: apisix-smoke-ok
+            - id: proxy
+              uri: /proxy
+              upstream:
+                type: roundrobin
+                nodes:
+                  "127.0.0.1:9080": 1
+              plugins:
+                proxy-rewrite:
+                  uri: /backend
+          #END
+          YAML
+          chmod 755 "$smoke_dir"
+          chmod 644 "$smoke_dir"/*.yaml
+          trap 'docker rm -f ci-apisix >/dev/null 2>&1 || true' EXIT
+          docker run -d --name ci-apisix --network none --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,src=$smoke_dir/config.yaml,dst=/usr/local/apisix/conf/config.yaml,readonly" \
+            --mount "type=bind,src=$smoke_dir/apisix.yaml,dst=/usr/local/apisix/conf/apisix.yaml,readonly" \
+            "$LOCAL_IMAGE" >/dev/null
+          for attempt in $(seq 1 30); do
+            if docker exec ci-apisix curl --max-time 5 -fsS http://127.0.0.1:9080/proxy >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          for path in backend proxy; do
+            body="$(docker exec ci-apisix curl --max-time 5 -fsS "http://127.0.0.1:9080/$path")" || { docker logs ci-apisix; exit 1; }
+            test "$body" = apisix-smoke-ok
+          done
+          test "$(docker exec ci-apisix curl --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9080/none)" = 404
+          test "$(docker exec ci-apisix bash -c 'stat -c %u /proc/[0-9]* 2>/dev/null' | sort -u)" = 636
+          logs="$(docker logs ci-apisix 2>&1)"
+          if grep -E '\[(emerg|alert|crit)\]' <<<"$logs"; then
+            echo '::error::APISIX logged an emerg, alert or crit message'
+            exit 1
+          fi
+          # SIGQUIT (the image's stop signal) ends it cleanly.
+          docker stop --time 30 ci-apisix >/dev/null
+          test "$(docker inspect --format '{{.State.ExitCode}}' ci-apisix)" = 0
+          echo 'PASS standalone APISIX as uid 636: plugin answer, proxied request, 404, clean stop'
+      - &litellm_runtime
+        name: Verify LiteLLM without network (no commercial files in any layer, orjson replaced, proxy start, keys, streaming, re2)
+        if: matrix.oss == 'litellm'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::litellm check failed at line $LINENO: $BASH_COMMAND"' ERR
+          trap 'docker rm -f -v ci-litellm >/dev/null 2>&1 || true' EXIT
+          test "$(docker image inspect --format '{{.Config.User}}' "$LOCAL_IMAGE")" = 65534
+          test "$(docker image inspect --format '{{.Config.WorkingDir}}' "$LOCAL_IMAGE")" = /app
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' "$LOCAL_IMAGE")" = '["/app/docker/prod_entrypoint.sh"] ["--port","4000"]'
+          # Every layer of the exported image, not only the final file system.
+          cat > "$RUNNER_TEMP/litellm-layers.py" <<'PY'
+          import json, re, sys, tarfile
+          banned = re.compile(r'(^|/)(enterprise|litellm_enterprise|ddtrace|_ddtrace_internal|orjson)(/|$)|(^|/)(litellm_enterprise|ddtrace|ddtrace_internal|orjson)-[0-9]')
+          allowed = re.compile(r'(^|/)_meteorjson_orjson/orjson(/|$)')
+          declared, inspected, entries = set(), set(), 0
+          with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as image:
+              for item in image:
+                  if not item.isfile():
+                      continue
+                  if item.name == 'manifest.json':
+                      for manifest in json.load(image.extractfile(item)):
+                          declared.update(manifest['Layers'])
+                  elif item.name.endswith('.tar') or re.fullmatch(r'blobs/sha256/[0-9a-f]{64}', item.name):
+                      try:
+                          layer = tarfile.open(fileobj=image.extractfile(item), mode='r|*')
+                      except tarfile.ReadError:
+                          continue
+                      with layer:
+                          for member in layer:
+                              entries += 1
+                              if banned.search(member.name) and not allowed.search(member.name):
+                                  raise SystemExit('removed path in a layer: ' + member.name)
+                      inspected.add(item.name)
+          assert declared and declared <= inspected, 'a layer was not inspected'
+          assert entries > 10000, entries
+          print('PASS', len(declared), 'layers,', entries, 'entries')
+          PY
+          docker save "$LOCAL_IMAGE" | python3 -I "$RUNNER_TEMP/litellm-layers.py"
+          restricted=(--network none --cap-drop ALL --security-opt no-new-privileges)
+          docker run --rm -i "${restricted[@]}" --read-only --entrypoint python "$LOCAL_IMAGE" -I - <<'PY'
+          import importlib.metadata as metadata, importlib.util, os, pathlib
+          assert os.getuid() == 65534
+          assert metadata.version('litellm') == '1.110.4'
+          names = {d.metadata['Name'].lower().replace('_', '-') for d in metadata.distributions()}
+          assert len(names) == 203, len(names)
+          assert not names & {'litellm-enterprise', 'orjson', 'ddtrace', 'ddtrace-internal'}
+          for module in ('litellm_enterprise', 'enterprise', 'ddtrace', '_ddtrace_internal'):
+              assert importlib.util.find_spec(module) is None, module
+          for name, version in {'meteorjson': '3.13.0', 'meteorjson-orjson': '0.1.0', 'filelock': '4.3.3',
+                                'semver': '3.1.3', 'pypdf': '7.2.0', 'google-re2': '1.1.20251105'}.items():
+              assert metadata.version(name) == version, name
+          import filelock, meteorjson, orjson, pypdf, re2, semver
+          assert orjson is meteorjson
+          # CVE-2026-111182: the published colliding key must not come back as "admin".
+          assert orjson.loads(b'{"admin":true}') == {'admin': True}
+          assert orjson.loads(b'{"group:tkim2bobgfja6gmln7n":true}') == {'group:tkim2bobgfja6gmln7n': True}
+          assert orjson.loads(orjson.dumps([[[[i, str(i)]]] for i in range(2000)]))[1999] == [[[1999, '1999']]]
+          assert re2.fullmatch(r'(\d{3})-(\d{4})', '555-0100').groups() == ('555', '0100')
+          texts = pathlib.Path('/usr/share/licenses/litellm-bundled')
+          assert len([p for p in texts.rglob('*') if p.is_file() and p.stat().st_size]) == 29
+          print('PASS contents')
+          PY
+          docker run --rm "${restricted[@]}" --read-only --entrypoint sh "$LOCAL_IMAGE" -c '
+            set -eu
+            test "$(node --version)" = v26.15.1
+            openssl version | grep -q "^OpenSSL 4\.0\.4 "
+            pgbouncer --version | grep -q "^PgBouncer 1\.26\.0"
+            test ! -e /app/enterprise
+            echo PASS binaries'
+          docker run --rm "${restricted[@]}" -e DATABASE_URL=postgresql://ci@localhost/ci --entrypoint sh "$LOCAL_IMAGE" -c '"$PRISMA_CLI_PATH" validate --schema /app/schema.prisma' 2>&1 | grep 'is valid'
+          key="sk-$(openssl rand -hex 16)"
+          docker run -d --name ci-litellm "${restricted[@]}" -e LITELLM_MASTER_KEY="$key" -e LITELLM_LOCAL_MODEL_COST_MAP=True \
+            --entrypoint sh "$LOCAL_IMAGE" -c 'cat > /tmp/config.yaml <<CONF
+          model_list:
+            - model_name: ci-model
+              litellm_params: {model: openai/ci, api_key: unused, mock_response: hello from ci}
+          CONF
+          exec /app/docker/prod_entrypoint.sh --config /tmp/config.yaml --port 4000' >/dev/null
+          for _ in $(seq 90); do
+            docker exec ci-litellm python -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:4000/health/liveliness", timeout=2)' 2>/dev/null && break
+            test "$(docker inspect --format '{{.State.Running}}' ci-litellm)" = true || break
+            sleep 2
+          done
+          docker exec -i -e KEY="$key" ci-litellm python -I - <<'PY' || { docker logs --tail 60 ci-litellm; exit 1; }
+          import json, os, urllib.error, urllib.request
+          def call(path, body=None, key=os.environ['KEY']):
+              request = urllib.request.Request('http://127.0.0.1:4000' + path, None if body is None else json.dumps(body).encode(),
+                                               {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      return response.status, response.read().decode()
+              except urllib.error.HTTPError as error:
+                  return error.code, error.read().decode()
+          chat = {'model': 'ci-model', 'messages': [{'role': 'user', 'content': 'hi'}]}
+          status, text = call('/v1/models')
+          assert status == 200 and json.loads(text)['data'][0]['id'] == 'ci-model', text
+          status, text = call('/v1/chat/completions', chat)
+          assert status == 200 and json.loads(text)['choices'][0]['message']['content'] == 'hello from ci', text
+          status, text = call('/v1/chat/completions', {**chat, 'stream': True})
+          assert status == 200 and text.rstrip().endswith('data: [DONE]'), text
+          status, text = call('/v1/messages', {**chat, 'max_tokens': 16})
+          assert status == 200 and json.loads(text)['content'][0]['text'] == 'hello from ci', text
+          assert call('/v1/chat/completions', chat, 'sk-wrong')[0] in (400, 401)
+          assert call('/ui/')[0] == 200
+          print('PASS proxy')
+          PY
+          ! docker logs ci-litellm 2>&1 | grep -F 'Traceback (most recent call last)'
+      - &rust_axum_runtime
+        name: Verify rust-axum by building and running a small server without network (vendored crates, lock sum, dependency list in the binary)
+        if: matrix.oss == 'rust-axum'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::rust-axum check failed at line $LINENO: $BASH_COMMAND"' ERR
+          test "$(docker image inspect --format '{{json .Config.Env}}' "$LOCAL_IMAGE")" = '["PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","RUSTUP_HOME=/usr/local/rustup","CARGO_HOME=/usr/local/cargo","RUST_VERSION=1.99.1"]'
+          docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges "$LOCAL_IMAGE" sh -s <<'SH'
+          set -eu
+          rustc --version | grep '^rustc 1\.99\.1 '
+          test "$(ls /opt/deps/vendor | wc -l)" = 200
+          test -z "$(find /opt/deps/vendor -name Cargo.lock)"
+          test -s /usr/share/licenses/cargo-auditable/LICENSE-MIT
+          test -z "$(ls -A /tmp)"
+          mkdir -p /tmp/app/src
+          cd /tmp/app
+          cp /opt/deps/Cargo.toml /opt/deps/Cargo.lock .
+          grep '^checksum = ' Cargo.lock | sha256sum -c /opt/deps/lock.sha256
+          # A server and a client in one process: axum, tokio, reqwest, serde_json, tokenizers.
+          cat > src/main.rs <<'RS'
+          use axum::{routing::post, Json, Router};
+          use serde_json::{json, Value};
+          use tokenizers::{models::wordlevel::WordLevel, Tokenizer};
+
+          async fn count(Json(body): Json<Value>) -> Json<Value> {
+              let vocab = [("hello".to_string(), 0), ("[UNK]".to_string(), 1)];
+              let model = WordLevel::builder()
+                  .vocab(vocab.into_iter().collect())
+                  .unk_token("[UNK]".into())
+                  .build()
+                  .unwrap();
+              let ids = Tokenizer::new(model).encode(body["text"].as_str().unwrap(), false).unwrap();
+              Json(json!({ "ids": ids.get_ids() }))
+          }
+
+          #[tokio::main]
+          async fn main() {
+              let app = Router::new().route("/count", post(count));
+              let socket = tokio::net::TcpListener::bind(("127.0.0.1", 8099)).await.unwrap();
+              let call = reqwest::Client::new()
+                  .post("http://127.0.0.1:8099/count")
+                  .json(&json!({ "text": "hello" }))
+                  .send();
+              let reply: Value = tokio::select! {
+                  end = axum::serve(socket, app) => panic!("server ended: {end:?}"),
+                  answer = call => answer.unwrap().json().await.unwrap(),
+              };
+              assert_eq!(reply, json!({ "ids": [0] }));
+              println!("PASS axum server answered a reqwest client: {reply}");
+          }
+          RS
+          cargo auditable build --locked --offline
+          target/debug/rust-axum
+          readelf -S target/debug/rust-axum | grep -q '\.dep-v0'
+          cmp Cargo.lock /opt/deps/Cargo.lock
+          SH
+          echo 'PASS offline build and run on 200 vendored crates, lock sum, .dep-v0 section'
       - &scanner
         name: Install checksum-pinned Trivy 0.76.1
         shell: bash
@@ -1421,6 +1685,9 @@ jobs:
       - *grafana_runtime
       - *node_vite_runtime
       - *python_fastapi_runtime
+      - *apisix_runtime
+      - *litellm_runtime
+      - *rust_axum_runtime
       - *scanner
       - *scan
       - *identity

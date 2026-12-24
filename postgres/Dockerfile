@@ -32,7 +32,7 @@
 #   No runtime/compiler exceptions: every component must satisfy CVSS v3 = 0.
 #   Any v3 score > 0, unknown/malformed assessment, or scanner error blocks.
 # - Preserve upstream license notices; an image contains multiple licenses.
-# - image.version is <upstream>-<variant>-rN (16.16-alpine3.24-r3). Main
+# - image.version is <upstream>-<variant>-rN (16.16-alpine3.24-r4). Main
 #   publishes each image.version once as v<image.version>; a published version
 #   tag is never re-pointed. Raise rN (-r1 -> -r2) to publish a rebuild of the
 #   same upstream image; start again at -r1 for a new upstream tag.
@@ -45,9 +45,8 @@
 # newest 16.x upstream tag when it lists a fix.
 #
 # CHANGES AGAINST THE UPSTREAM IMAGE, and nothing else
-# - libcrypto3 3.5.9-r0 -> 3.5.10-r0, libssl3 3.5.9-r0 -> 3.5.10-r0,
-#   libxml2 2.13.9-r2 -> 2.13.9-r5, and busybox, busybox-binsh and ssl_client
-#   1.37.0-r31 -> 1.37.0-r32 (Alpine v3.24 main, signed index), with
+# - krb5-libs 1.22.4-r0 -> 1.22.5-r0, and busybox, busybox-binsh and ssl_client
+#   1.37.0-r31 -> 1.37.0-r35 (Alpine v3.24 main, signed index), with
 #   "apk upgrade --no-scripts" so that /etc/apk/world gets no version pins and
 #   the busybox post-upgrade script does not add the klogd account that the
 #   upstream image lacks (its applet links are unchanged).
@@ -66,25 +65,23 @@
 # busybox applet links are unchanged and pg_config --configure equals upstream.
 #
 # Build (linux/amd64 only; no local build context is sent):
-#   docker build --platform linux/amd64 -t postgres-cve:16.16-alpine3.24-r3 - < postgres/Dockerfile
+#   docker build --platform linux/amd64 -t postgres-cve:16.16-alpine3.24-r4 - < postgres/Dockerfile
 # Supplementary public scan (run outside this repository):
 #   trivy image --scanners vuln --ignorefile '' --ignore-unfixed=false \
 #     --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --exit-code 1 \
-#     postgres-cve:16.16-alpine3.24-r3
+#     postgres-cve:16.16-alpine3.24-r4
 # CI also starts the server as uid 70 with a read-only root and as root, restarts
 # it on the same volume and connects from a second container with a password.
 #
 # Baseline: upstream 16.16-alpine3.24, platform manifest
-#   sha256:9d9e487c1bd6413c52ccb3c02f46c8e37fa1e1d1a32a84519eb4e68d0ad1da30
-#   (Trivy 0.76.2, DB 2026-12-02): 101 findings, all with a fixed version.
-#   - 61 in /usr/local/bin/gosu 1.20: it is built with Go 1.24.6 and
+#   sha256:a57ffd0e539298e6b2e911f39ca6346960ab643ab641953477396810638ff8bb
+#   (Trivy 0.76.2, DB 2026-12-23): 85 findings, all with a fixed version.
+#   - 66 in /usr/local/bin/gosu 1.20: it is built with Go 1.24.6 and
 #     golang.org/x/sys v0.1.0 on purpose (upstream does not rebuild gosu for
-#     stdlib CVEs). The 16.16 bookworm/trixie/alpine3.23 variants carry the same
-#     gosu, and Debian variants add hundreds of OS findings.
-#   - 40 in Alpine 3.24 packages: libcrypto3/libssl3 3.5.9-r0 (24, fixed in
-#     3.5.9-r1, 3.5.9-r2 and 3.5.10-r0), libxml2 2.13.9-r2 (13, fixed in
-#     2.13.9-r3, -r4 and -r5) and busybox/busybox-binsh/ssl_client 1.37.0-r31
-#     (3, fixed in 1.37.0-r32).
+#     stdlib CVEs).
+#   - 19 in Alpine 3.24 packages: busybox/busybox-binsh/ssl_client 1.37.0-r31
+#     (18, fixed in 1.37.0-r32 to -r35) and krb5-libs 1.22.4-r0 (1, fixed in
+#     1.22.5-r0).
 #
 # UPKEEP (a new upstream 16.x tag, a new Alpine package release, or a new finding)
 # The Alpine index keeps only the newest release of a package, so the
@@ -112,7 +109,7 @@
 #    rN), rebuild from an empty context, scan, and open a pull request: CI runs
 #    the same build, checks and scan without publishing.
 
-FROM public.ecr.aws/docker/library/postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d AS patched
+FROM public.ecr.aws/docker/library/postgres:16.16-alpine3.24@sha256:42914b05f8e415ea80eb523e0e969468b03c9275dbe9de3fe7d465d2b0f3b7c9 AS patched
 ARG TARGETARCH
 ADD --checksum=sha256:3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd \
     https://raw.githubusercontent.com/postgres/postgres/c0534eb02de050ac1035ad7b3ad7c3f02980f153/COPYRIGHT /tmp/postgresql-COPYRIGHT
@@ -133,7 +130,7 @@ sha256sum /etc/passwd /etc/group /etc/shadow > /tmp/accounts-before
 # --no-scripts: the busybox post-upgrade script would add a klogd account that
 # the upstream image does not have; the applet links it re-creates are
 # unchanged (checked below).
-apk upgrade --no-cache --no-scripts busybox busybox-binsh ssl_client libcrypto3 libssl3 libxml2
+apk upgrade --no-cache --no-scripts busybox busybox-binsh ssl_client krb5-libs
 apk add --no-cache su-exec
 rm -f /usr/local/bin/gosu /usr/local/bin/su-exec
 ln -s /sbin/su-exec /usr/local/bin/gosu
@@ -146,16 +143,12 @@ apk info -v | sort > /tmp/apk-after
 cat > /tmp/apk-expected <<'EOF'
 - busybox-1.37.0-r31
 - busybox-binsh-1.37.0-r31
-- libcrypto3-3.5.9-r0
-- libssl3-3.5.9-r0
-- libxml2-2.13.9-r2
+- krb5-libs-1.22.4-r0
 - ssl_client-1.37.0-r31
-+ busybox-1.37.0-r32
-+ busybox-binsh-1.37.0-r32
-+ libcrypto3-3.5.10-r0
-+ libssl3-3.5.10-r0
-+ libxml2-2.13.9-r5
-+ ssl_client-1.37.0-r32
++ busybox-1.37.0-r35
++ busybox-binsh-1.37.0-r35
++ krb5-libs-1.22.5-r0
++ ssl_client-1.37.0-r35
 + su-exec-0.3-r0
 EOF
 diff /tmp/apk-expected /tmp/apk-diff
@@ -189,12 +182,12 @@ ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     PG_MAJOR="16" \
     PG_VERSION="16.16" \
     PG_SHA256="9d5cd8633043b75740d5d59749c6b7365e6aeb53c47098b1a5e80bb18f87881a" \
-    DOCKER_PG_LLVM_DEPS="llvm21-dev 		clang21" \
+    DOCKER_PG_LLVM_DEPS="llvm22-dev 		clang22" \
     PGDATA="/var/lib/postgresql/data"
 LABEL org.opencontainers.image.source="https://github.com/ppippi-dev/docker-images-for-cve" \
-      org.opencontainers.image.version="16.16-alpine3.24-r3" \
+      org.opencontainers.image.version="16.16-alpine3.24-r4" \
       org.opencontainers.image.base.name="public.ecr.aws/docker/library/postgres:16.16-alpine3.24" \
-      org.opencontainers.image.base.digest="sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d" \
+      org.opencontainers.image.base.digest="sha256:42914b05f8e415ea80eb523e0e969468b03c9275dbe9de3fe7d465d2b0f3b7c9" \
       org.opencontainers.image.description="Official PostgreSQL 16.16 Alpine image with patched Alpine packages and su-exec in place of gosu; requires a fresh vulnerability scan before use"
 VOLUME /var/lib/postgresql/data
 WORKDIR /
