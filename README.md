@@ -14,19 +14,23 @@ recipe's checks, scans it with Trivy and publishes it to
   source by tag and a commit the build verifies, Go modules by exact version.
 - Open source is changed at Dockerfile level only. Allowed: swap the base
   image, upgrade vulnerable OS packages, replace or remove a vulnerable helper
-  binary, reinstall unmodified upstream packages on a clean base, rebuild
-  upstream source at a pinned tag and commit with a fixed toolchain, and in
-  that rebuild raise the versions of vulnerable dependencies to exact versions
-  (for Go: `go get`, `go mod tidy` and, where upstream vendors, `go mod
-  vendor`). Where a raised dependency breaks the build, the rebuild may
-  apply, file by file, the diff of a named upstream commit that adapts that
-  file to it. The commit must be merged to the default branch of the same
-  upstream repository; the build fetches it by full hash and checks the
-  resulting file by blob hash; and the change is dropped as soon as an
-  upstream release carries it. The recipe header lists every raised
-  dependency and every such file with its commit, and the build fails if
-  anything else changes. Not allowed: any other edit of upstream program
-  source files.
+  binary, install a published fixed wheel of a vulnerable Python package in
+  place of the shipped one, replace a library that has no fixed release with a
+  maintained drop-in fork, leave out components under a commercial license or
+  without a stated license, add a public library that the recipe header names,
+  remove development files of dependencies that the build tool never reads,
+  reinstall unmodified upstream packages on a clean base, rebuild upstream
+  source at a pinned tag and commit with a fixed toolchain, and in that
+  rebuild raise the versions of vulnerable dependencies to exact versions (for
+  Go: `go get`, `go mod tidy` and, where upstream vendors, `go mod vendor`).
+  Where a raised dependency breaks the build, the rebuild may apply, file by
+  file, the diff of a named upstream commit that adapts that file to it. The
+  commit must be merged to the default branch of the same upstream repository;
+  the build fetches it by full hash and checks the resulting file by blob
+  hash; and the change is dropped as soon as an upstream release carries it.
+  The recipe header lists every raised dependency and every such file with its
+  commit, and the build fails if anything else changes. Not allowed: any other
+  edit of upstream program source files.
 - Nothing of any private project or organization in files, commit messages or
   branch names: no host, registry, account, cluster, namespace, environment,
   team, internal system or process names, no configuration values of a
@@ -57,8 +61,8 @@ recipe's checks, scans it with Trivy and publishes it to
 | Name | Upstream | What the recipe changes |
 |---|---|---|
 | `vllm` | vLLM 0.34.0 | Unmodified PyPI wheels, hash-locked, on Amazon Linux 2023 minimal; setuptools raised above vLLM's cap and tilelang above its exact pin; `VLLM_USE_AOT_COMPILE=0` by default. |
-| `postgres` | `postgres:16.16-alpine3.24` | Upgrades Alpine OpenSSL, libxml2 and busybox and replaces gosu with Alpine's su-exec; PostgreSQL files unchanged. |
-| `nginx-ingress` | `public.ecr.aws/nginx/nginx-ingress:5.8.1-alpine` | Upgrades Alpine busybox and OpenSSL and rebuilds the controller from the v5.8.1 tag with Go 1.27.5 and golang.org/x/net raised to 0.64.0; nginx, modules and templates unchanged. |
+| `postgres` | `postgres:16.16-alpine3.24` | Upgrades Alpine busybox and krb5-libs and replaces gosu with Alpine's su-exec; PostgreSQL files unchanged. |
+| `nginx-ingress` | `public.ecr.aws/nginx/nginx-ingress:5.8.2-alpine` | Rebuilds the controller from the v5.8.2 tag with Go 1.27.5 and golang.org/x/net raised to 0.64.0; Alpine packages, nginx, modules and templates unchanged. |
 | `tempo` | Grafana Tempo 3.1.2 (`docker.io/grafana/tempo:3.1.2`) | Rebuilds `/tempo` from the v3.1.2 tag with Go 1.27.5, golang.org/x/net raised to 0.64.0 and the OpenTelemetry Collector modules raised to the versions of the upstream main branch (configgrpc and confighttp 1.71.0, and what they require), with the receiver shim change of upstream commit dfe21cec8 that they need; distroless static-debian13 base in place of static-debian12. |
 | `aws-sigv4-proxy` | AWS SigV4 Proxy 1.13.1 (`public.ecr.aws/aws-observability/aws-sigv4-proxy:1.13.1`) | Rebuilt from the v1.13.1 tag with Go 1.26.11 and golang.org/x/sys raised to 0.44.0, on scratch as upstream with the Alpine CA bundle; license files added. |
 | `vault-secrets-operator` | `public.ecr.aws/hashicorp/vault-secrets-operator:1.6.2` (BUSL-1.1) | Rebuilds the manager from tag v1.6.2 with Go 1.27.4 and raised go-jose, golang.org/x/crypto, golang.org/x/net and OpenTelemetry modules on a newer distroless static Debian 13 base; CRD scripts and runtime config unchanged; the license is also added under `/usr/share/licenses`. |
@@ -68,6 +72,9 @@ recipe's checks, scans it with Trivy and publishes it to
 | `grafana` | Grafana OSS 13.4.0 (`docker.io/grafana/grafana:13.4.0`) | Assembles the release tarball (pinned by SHA-256) on the Alpine 3.24.4 base as upstream does, with Alpine OpenSSL, zlib and busybox upgraded; rebuilds `grafana` from the v13.4.0 tag and the backends of all 15 bundled data source plugins from their tags with Go 1.27.5 and raised golang.org/x/net, x/crypto and OpenTelemetry modules; the rebuilt plugins lose their Grafana signature and are allowed as unsigned through `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS`; the tempo plugin is kept without its backend (its data source proxy works, Grafana-side Tempo queries do not); frontend and configuration unchanged. |
 | `node-vite` | Library image: Vite 8.3.8 build tools on Node.js 24 (no upstream image) | Node.js 24 from Amazon Linux 2023 minimal and the runtime npm packages of a lock embedded in the recipe, installed with `npm ci --omit=dev` in `/web/node_modules`; npm is removed and the SHA-256 sums of the lock files are in `/opt/deps/lock.sha256`. |
 | `python-fastapi` | Library image: FastAPI 0.136.3 on Python 3.12 (no upstream image) | Python 3.12 from Amazon Linux 2023 minimal and a virtual environment `/opt/venv` with the 31 PyPI wheels of a pin list embedded in the recipe, installed with `--no-deps --only-binary :all:`; pip is removed and the SHA-256 sum of the list is in `/opt/deps/lock.sha256`; the license texts of the native libraries that the wheels bundle without them are added under `/usr/share/licenses/python-fastapi-bundled/`. |
+| `apisix` | Apache APISIX 3.21.0 (`docker.io/apache/apisix:3.21.0-redhat`) | Copies the APISIX and OpenResty trees of the official image, unmodified, onto Amazon Linux 2023 minimal in place of UBI 9, with the stock configuration and plugins; no brotli library; license texts the official image lacks are added under `/usr/share/licenses/apisix-bundled/`. The bundled OpenSSL 3.5.9, nginx 1.31.9, zlib 1.3.2 and Wasmtime 0.38.1 are outside the scan and have known CVEs (see the recipe header). |
+| `litellm` | LiteLLM 1.110.4 (`ghcr.io/berriai/litellm-non_root:v1.110.4`) | Leaves out everything under LiteLLM's commercial license (`enterprise/`, `litellm-enterprise`), and ddtrace, which requires a package without a stated license; replaces orjson, which has open advisories and no fixed release, with its fork meteorjson through that project's import shim; upgrades Wolfi glibc, OpenSSL and Node.js and the filelock, semver and pypdf wheels (pypdf above LiteLLM's cap); adds google-re2 and license texts; copied into one layer; LiteLLM's own files, user, entrypoint and paths unchanged. |
+| `rust-axum` | Library image: Rust 1.99.1 on Alpine 3.24 with the crates of an axum 0.8.9 lock (no upstream library image) | The official `rust:1.99.1-alpine` image with Alpine busybox, OpenSSL and zlib upgraded, cargo-auditable 0.7.7, and the 200 crates.io crates of a lock embedded in the recipe, vendored in `/opt/deps/vendor` and set as cargo's source, so `cargo auditable build --release --locked --offline` runs without network; the development `Cargo.lock` files of the crates are removed; the lock is in `/opt/deps/Cargo.lock` and the SHA-256 sum of its checksum lines in `/opt/deps/lock.sha256`. The prebuilt cargo is outside the scan and contains gix 0.85.0, which has a known advisory (see the recipe header). |
 
 A rebuilt binary is not the upstream release binary: it comes from the same
 tag with the dependency versions and backported upstream changes the recipe
@@ -79,18 +86,20 @@ its use, including the limit on production use, is governed by that license
 over a network, takes on that license's source obligations (see the recipe
 header).
 
-`node-vite` and `python-fastapi` are library images, not rebuilds of an
-upstream image. Each is named by what it contains and holds only
+`node-vite`, `python-fastapi` and `rust-axum` are library images, not rebuilds
+of an upstream image. Each is named by what it contains and holds only
 third-party packages from a lock embedded in its recipe, no application
-source. A build on such an image needs no package download: it copies its
-own lock files, checks them with `sha256sum -c /opt/deps/lock.sha256` and
-adds only its own sources. Their contents include LGPL-3.0 (psycopg) and
-MPL-2.0 (certifi, lightningcss) components; see the recipe headers.
+source. A build on such an image needs no package download: it copies its own
+lock files, checks them against `/opt/deps/lock.sha256` (the recipe header
+shows how) and adds only its own sources. Their contents include LGPL-3.0
+(psycopg) and MPL-2.0 (certifi, lightningcss) components; see the recipe
+headers.
 
 In these images the license texts are the files each package ships (in
-`/web/node_modules/<package>/` or in the `.dist-info` folders under
-`/opt/venv`) and the OS package texts in `/usr/share/licenses`.
-`python-fastapi` also adds, under
+`/web/node_modules/<package>/`, in the `.dist-info` folders under `/opt/venv`
+or in `/opt/deps/vendor/<crate>-<version>/`) and the OS package texts in
+`/usr/share/licenses` (`rust-axum` has no OS package texts, as its upstream
+image has none). `python-fastapi` also adds, under
 `/usr/share/licenses/python-fastapi-bundled/`, the texts of the native
 libraries that its wheels bundle without them. Each recipe header lists the
 upstream source of its components in a Sources block.
@@ -107,7 +116,7 @@ published version stays as it was until the recipe is updated (see Upkeep).
    against the upstream image, build and scan commands, baseline findings and
    UPKEEP steps.
 3. Set `org.opencontainers.image.version` to `<upstream>-<variant>-rN`, for
-   example `16.16-alpine3.24-r2`. Start at `r1` for a new upstream version and
+   example `16.16-alpine3.24-r4`. Start at `r1` for a new upstream version and
    raise `rN` to publish a rebuild of the same one. Never go back to an earlier
    label: its version was deleted, so it would be published again with other
    contents.
