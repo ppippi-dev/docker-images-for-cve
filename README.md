@@ -40,8 +40,9 @@ recipe's checks, scans it with Trivy and publishes it to
 - The README and recipe headers state the present state only; history belongs
   in commit messages.
 - Track this README, the recipes (`<name>/Dockerfile`) and the reviewed
-  workflows only. Keep test files, reports and exported images outside the
-  repository; functional checks live in `build-images.yml`.
+  workflows only. Keep test files and reports outside the repository and
+  exported images out of the Git tree: image tars are release files only (see
+  Release files). Functional checks live in `build-images.yml`.
 - No ignore files, severity filters or `--ignore-unfixed`. Every finding of a
   fresh scan is kept; any CVSS v3 score above zero, or a missing or invalid v3
   assessment, blocks publication.
@@ -185,6 +186,25 @@ nothing.
 A zero result is a statement about one scanner and one database on one day.
 Scan the exact digest with your own scanner and policy before use, and read the
 recipe header for what the scan does not cover.
+
+## Release files
+
+For tools that download one file by URL, a GitHub release of this repository
+holds one image as one tar: tag `<name>-v<version>`, file
+`<name>_v<version>.tar`. The tar is the linux/amd64 image of the registry,
+unchanged: `docker save` of the image pulled by digest. The release text gives
+the source address, the image digest and the SHA-256 sum of the file. A release
+may also hold an unmodified official image that needs no recipe; its text says
+so, states the licenses and where the source is.
+
+```
+sha256sum <name>_v<version>.tar
+docker load --input <name>_v<version>.tar
+trivy image --input <name>_v<version>.tar
+```
+
+A release file stays when a newer image is published. GitHub limits one file to
+less than 2 GiB.
 
 ## Upkeep
 
